@@ -1,0 +1,23 @@
+using System.ComponentModel.DataAnnotations;
+using LeiMa.Runner.Domain;
+
+namespace LeiMa.Runner.Api;
+
+/// <summary>The size limits for new jobs, read from the <c>Runner:Limits</c> configuration section and checked when the service starts.</summary>
+public sealed class RunnerLimitsOptions
+{
+    /// <summary>The configuration section the options are read from.</summary>
+    public const string SectionName = "Runner:Limits";
+
+    /// <summary>Gets or sets the largest number of tasks in one job.</summary>
+    [Range(1, 1000)]
+    public int MaxTasksPerJob { get; set; } = 100;
+
+    /// <summary>Gets or sets the longest timeout a task may ask for, in seconds (at most one week).</summary>
+    [Range(1, 604_800)]
+    public int MaxTaskTimeoutSeconds { get; set; } = 86_400;
+
+    /// <summary>Turns the configured values into the limits the domain applies.</summary>
+    /// <returns>The limits.</returns>
+    public JobLimits ToLimits() => new(MaxTasksPerJob, TimeSpan.FromSeconds(MaxTaskTimeoutSeconds));
+}

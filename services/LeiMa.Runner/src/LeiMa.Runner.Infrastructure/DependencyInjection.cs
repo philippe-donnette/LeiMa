@@ -23,6 +23,7 @@ public static class DependencyInjection
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        services.AddLogging();
         services.AddLeiMaEntityFrameworkCore();
         services.AddDbContext<RunnerDbContext>((provider, options) =>
         {

@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <PackageReference Include="LeiMa.Common.Testing" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" />
   </ItemGroup>
 
   <ItemGroup>
