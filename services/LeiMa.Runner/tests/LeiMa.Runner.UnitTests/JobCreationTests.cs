@@ -233,19 +233,71 @@ public class JobCreationTests
     [Fact]
     public void Create_ExactlyTheMaximumNumberOfTasks_IsAccepted()
     {
-        var tasks = Enumerable.Range(0, Job.MaxTasks).Select(_ => ValidTask()).ToList();
+        var tasks = Enumerable.Range(0, JobLimits.Default.MaxTasksPerJob).Select(_ => ValidTask()).ToList();
 
         var result = Job.Create("Sync", null, tasks);
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(Job.MaxTasks, result.Value.Tasks.Count);
+        Assert.Equal(JobLimits.Default.MaxTasksPerJob, result.Value.Tasks.Count);
     }
 
     [Fact]
     public void Create_MoreThanTheMaximumNumberOfTasks_IsRefused()
     {
-        var tasks = Enumerable.Range(0, Job.MaxTasks + 1).Select(_ => ValidTask()).ToList();
+        var tasks = Enumerable.Range(0, JobLimits.Default.MaxTasksPerJob + 1).Select(_ => ValidTask()).ToList();
 
         AssertInvalid(Job.Create("Sync", null, tasks), "job.too_many_tasks");
     }
+
+    [Fact]
+    public void Create_ConfiguredTaskLimit_ReplacesTheDefault()
+    {
+        var limits = new JobLimits(2, TimeSpan.FromHours(1));
+
+        Assert.True(Job.Create("Sync", null, [ValidTask(), ValidTask()], limits).IsSuccess);
+        var result = Job.Create("Sync", null, [ValidTask(), ValidTask(), ValidTask()], limits);
+
+        AssertInvalid(result, "job.too_many_tasks");
+        Assert.Contains("at most 2", result.Error.Message);
+    }
+
+    [Fact]
+    public void Create_TimeoutExactlyTheMaximum_IsAccepted()
+    {
+        var limits = new JobLimits(10, TimeSpan.FromMinutes(5));
+
+        var result = Job.Create("Sync", null, [new TaskDefinition("a", Json("{}"), TimeSpan.FromMinutes(5))], limits);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+    }
+
+    [Fact]
+    public void Create_TimeoutAboveTheMaximum_IsRefusedNamingTheTaskAndTheLimit()
+    {
+        var limits = new JobLimits(10, TimeSpan.FromMinutes(5));
+
+        var result = Job.Create("Sync", null, [ValidTask(), new TaskDefinition("b", Json("{}"), TimeSpan.FromSeconds(301))], limits);
+
+        AssertInvalid(result, "task.timeout_too_long");
+        Assert.Contains("Task 2", result.Error.Message);
+        Assert.Contains("300 seconds", result.Error.Message);
+    }
+
+    [Fact]
+    public void Create_NoLimitsGiven_UsesTheDefaultTimeoutMaximum()
+    {
+        var atMaximum = new TaskDefinition("a", Json("{}"), JobLimits.Default.MaxTaskTimeout);
+        var aboveMaximum = new TaskDefinition("a", Json("{}"), JobLimits.Default.MaxTaskTimeout + TimeSpan.FromSeconds(1));
+
+        Assert.True(Job.Create("Sync", null, [atMaximum]).IsSuccess);
+        AssertInvalid(Job.Create("Sync", null, [aboveMaximum]), "task.timeout_too_long");
+    }
+
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(-1, 60)]
+    [InlineData(5, 0)]
+    [InlineData(5, -1)]
+    public void Limits_ZeroOrNegative_AreRefused(int maxTasks, int maxTimeoutSeconds) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new JobLimits(maxTasks, TimeSpan.FromSeconds(maxTimeoutSeconds)));
 }

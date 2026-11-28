@@ -16,9 +16,6 @@ public sealed class Job
     /// <summary>The longest allowed task type.</summary>
     public const int TaskTypeMaxLength = 100;
 
-    /// <summary>The largest allowed number of tasks in one job.</summary>
-    public const int MaxTasks = 100;
-
     /// <summary>The error code for a placeholder that refers to a task that does not run before the task that uses it.</summary>
     public const string PlaceholderReferenceInvalidCode = "task.placeholder_reference_invalid";
 
@@ -55,9 +52,12 @@ public sealed class Job
     /// <param name="name">The job name; required, trimmed, at most <see cref="NameMaxLength"/> characters.</param>
     /// <param name="description">An optional description of at most <see cref="DescriptionMaxLength"/> characters; blank becomes <c>null</c>.</param>
     /// <param name="tasks">The tasks, in the order they must run; at least one.</param>
+    /// <param name="limits">The size limits to apply; <see cref="JobLimits.Default"/> if omitted. Services pass the configured limits.</param>
     /// <returns>The job, or a validation error naming the first rule that failed.</returns>
-    public static Result<Job> Create(string? name, string? description, IReadOnlyList<TaskDefinition>? tasks)
+    public static Result<Job> Create(string? name, string? description, IReadOnlyList<TaskDefinition>? tasks, JobLimits? limits = null)
     {
+        limits ??= JobLimits.Default;
+
         var trimmedName = name?.Trim();
         if (string.IsNullOrEmpty(trimmedName))
         {
@@ -80,9 +80,9 @@ public sealed class Job
             return Error.Validation("job.tasks_required", "A job needs at least one task.");
         }
 
-        if (tasks.Count > MaxTasks)
+        if (tasks.Count > limits.MaxTasksPerJob)
         {
-            return Error.Validation("job.too_many_tasks", $"A job can have at most {MaxTasks} tasks.");
+            return Error.Validation("job.too_many_tasks", $"A job can have at most {limits.MaxTasksPerJob} tasks.");
         }
 
         var job = new Job
@@ -96,7 +96,7 @@ public sealed class Job
         for (var index = 0; index < tasks.Count; index++)
         {
             var position = index + 1;
-            var task = BuildTask(position, tasks[index]);
+            var task = BuildTask(position, tasks[index], limits);
             if (task.IsFailure)
             {
                 return task.Error;
@@ -111,8 +111,9 @@ public sealed class Job
     /// <summary>Validates a task definition and builds the pending task at <paramref name="position"/>.</summary>
     /// <param name="position">The 1-based position of the task.</param>
     /// <param name="definition">What the caller asked for.</param>
+    /// <param name="limits">The size limits to apply.</param>
     /// <returns>The task, or a validation error.</returns>
-    private static Result<JobTask> BuildTask(int position, TaskDefinition definition)
+    private static Result<JobTask> BuildTask(int position, TaskDefinition definition, JobLimits limits)
     {
         var taskType = definition.TaskType?.Trim();
         if (string.IsNullOrEmpty(taskType))
@@ -136,6 +137,13 @@ public sealed class Job
         if (definition.Timeout is { } timeout && timeout <= TimeSpan.Zero)
         {
             return Error.Validation("task.timeout_invalid", $"Task {position}: the timeout must be greater than zero.");
+        }
+
+        if (definition.Timeout is { } requested && requested > limits.MaxTaskTimeout)
+        {
+            return Error.Validation(
+                "task.timeout_too_long",
+                $"Task {position}: the timeout can be at most {limits.MaxTaskTimeout.TotalSeconds:0.##} seconds.");
         }
 
         var placeholderError = FindPlaceholderError(position, parameters);

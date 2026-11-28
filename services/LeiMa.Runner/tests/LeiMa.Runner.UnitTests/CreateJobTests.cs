@@ -19,8 +19,8 @@ public class CreateJobTests
     private static CreateJobCommand Command(params CreateTaskCommand?[] tasks) =>
         new("Nightly sync", "Copies customers", tasks.Length == 0 ? [NewTask()] : tasks);
 
-    private Task<Result<JobDetails>> ExecuteAsync(CreateJobCommand command, CancellationToken cancellationToken = default) =>
-        new CreateJob(_repository).ExecuteAsync(command, cancellationToken);
+    private Task<Result<JobDetails>> ExecuteAsync(CreateJobCommand command, CancellationToken cancellationToken = default, JobLimits? limits = null) =>
+        new CreateJob(_repository, limits ?? JobLimits.Default).ExecuteAsync(command, cancellationToken);
 
     private void AssertRefusedAndNothingStored(Result<JobDetails> result, string code)
     {
@@ -143,11 +143,31 @@ public class CreateJobTests
     }
 
     [Fact]
-    public async Task Execute_TheLargestTimeout_IsAcceptedWithoutOverflow()
+    public async Task Execute_TimeoutAboveTheConfiguredMaximum_IsRefusedAndNothingIsStored()
+    {
+        var limits = new JobLimits(10, TimeSpan.FromMinutes(5));
+
+        var tooLong = await ExecuteAsync(Command(NewTask(timeoutSeconds: 301)), limits: limits);
+        AssertRefusedAndNothingStored(tooLong, "task.timeout_too_long");
+
+        var atMaximum = await ExecuteAsync(Command(NewTask(timeoutSeconds: 300)), limits: limits);
+        Assert.True(atMaximum.IsSuccess, atMaximum.IsFailure ? atMaximum.Error.Message : null);
+    }
+
+    [Fact]
+    public async Task Execute_TimeoutBeyondTheDefaultMaximum_IsRefusedWithoutOverflow()
     {
         var result = await ExecuteAsync(Command(NewTask(timeoutSeconds: int.MaxValue)));
 
-        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        AssertRefusedAndNothingStored(result, "task.timeout_too_long");
+    }
+
+    [Fact]
+    public async Task Execute_MoreTasksThanTheConfiguredMaximum_IsRefused()
+    {
+        var result = await ExecuteAsync(Command(NewTask(), NewTask(), NewTask()), limits: new JobLimits(2, TimeSpan.FromHours(1)));
+
+        AssertRefusedAndNothingStored(result, "job.too_many_tasks");
     }
 
     [Fact]
@@ -172,7 +192,7 @@ public class CreateJobTests
     [Fact]
     public async Task Execute_NullCommand_Throws()
     {
-        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository).ExecuteAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, JobLimits.Default).ExecuteAsync(null!, CancellationToken.None));
     }
 
     /// <summary>Keeps the jobs in memory and counts what the use case does with them.</summary>

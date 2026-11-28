@@ -10,9 +10,17 @@ public sealed class CreateJob
     /// <summary>Where the new job is stored.</summary>
     private readonly IJobRepository _jobs;
 
+    /// <summary>The size limits a new job must respect, from the configuration.</summary>
+    private readonly JobLimits _limits;
+
     /// <summary>Initializes a new instance of the <see cref="CreateJob"/> class.</summary>
     /// <param name="jobs">Where the new job is stored.</param>
-    public CreateJob(IJobRepository jobs) => _jobs = jobs;
+    /// <param name="limits">The size limits a new job must respect.</param>
+    public CreateJob(IJobRepository jobs, JobLimits limits)
+    {
+        _jobs = jobs;
+        _limits = limits;
+    }
 
     /// <summary>Validates the request, then stores the job so it is queued. Nothing is stored when the request is refused.</summary>
     /// <param name="command">What the client sent.</param>
@@ -28,7 +36,7 @@ public sealed class CreateJob
             return definitions.Error;
         }
 
-        var created = Job.Create(command.Name, command.Description, definitions.Value);
+        var created = Job.Create(command.Name, command.Description, definitions.Value, _limits);
         if (created.IsFailure)
         {
             return created.Error;
