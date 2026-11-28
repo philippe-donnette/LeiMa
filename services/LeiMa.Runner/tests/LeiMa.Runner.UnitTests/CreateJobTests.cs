@@ -1,0 +1,185 @@
+using System.Text.Json;
+using LeiMa.Common;
+using LeiMa.Runner.Application.Jobs;
+using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Domain;
+
+namespace LeiMa.Runner.UnitTests;
+
+/// <summary>Tests the use case that creates a job: validation by the domain, then storing it.</summary>
+public class CreateJobTests
+{
+    private readonly FakeJobRepository _repository = new();
+
+    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static CreateTaskCommand NewTask(string type = "provider.sync", string parameters = """{"customerId":"c-1"}""", int? timeoutSeconds = null) =>
+        new(type, Json(parameters), timeoutSeconds);
+
+    private static CreateJobCommand Command(params CreateTaskCommand?[] tasks) =>
+        new("Nightly sync", "Copies customers", tasks.Length == 0 ? [NewTask()] : tasks);
+
+    private Task<Result<JobDetails>> ExecuteAsync(CreateJobCommand command, CancellationToken cancellationToken = default) =>
+        new CreateJob(_repository).ExecuteAsync(command, cancellationToken);
+
+    private void AssertRefusedAndNothingStored(Result<JobDetails> result, string code)
+    {
+        Assert.True(result.IsFailure, "The request should have been refused.");
+        Assert.Equal(code, result.Error.Code);
+        Assert.Empty(_repository.Added);
+        Assert.Equal(0, _repository.SaveCount);
+    }
+
+    [Fact]
+    public async Task Execute_ValidRequest_StoresAQueuedJobAndReturnsIt()
+    {
+        var result = await ExecuteAsync(Command(NewTask("a", timeoutSeconds: 90), NewTask("b", """{"id":"{{tasks.1.output.id}}"}""")));
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        var stored = Assert.Single(_repository.Added);
+        Assert.Equal(1, _repository.SaveCount);
+        var details = result.Value;
+        Assert.Equal(stored.Id, details.Id);
+        Assert.Equal("Nightly sync", details.Name);
+        Assert.Equal("Copies customers", details.Description);
+        Assert.Equal("Queued", details.Status);
+        Assert.Equal([1, 2], details.Tasks.Select(t => t.Position));
+        Assert.Equal(["a", "b"], details.Tasks.Select(t => t.TaskType));
+        Assert.All(details.Tasks, task => Assert.Equal("Pending", task.Status));
+    }
+
+    [Fact]
+    public async Task Execute_TimeoutInSeconds_IsStoredAsATimeSpanAndReturnedInSeconds()
+    {
+        var result = await ExecuteAsync(Command(NewTask(timeoutSeconds: 90), NewTask()));
+
+        var stored = Assert.Single(_repository.Added);
+        Assert.Equal(TimeSpan.FromSeconds(90), stored.Tasks[0].Timeout);
+        Assert.Null(stored.Tasks[1].Timeout);
+        Assert.Equal(90, result.Value.Tasks[0].TimeoutSeconds);
+        Assert.Null(result.Value.Tasks[1].TimeoutSeconds);
+    }
+
+    [Fact]
+    public async Task Execute_Parameters_ComeBackUnchangedPlaceholdersIncluded()
+    {
+        const string second = """{"customerId":"{{tasks.1.output.items[0].id}}","count":3}""";
+
+        var result = await ExecuteAsync(Command(NewTask(), NewTask("b", second)));
+
+        Assert.True(JsonElement.DeepEquals(Json(second), result.Value.Tasks[1].Parameters));
+    }
+
+    [Fact]
+    public async Task Execute_TheCancellationToken_ReachesTheRepository()
+    {
+        using var source = new CancellationTokenSource();
+
+        await ExecuteAsync(Command(), source.Token);
+
+        Assert.Equal(source.Token, _repository.LastToken);
+    }
+
+    [Fact]
+    public async Task Execute_EmptyName_IsRefusedAndNothingIsStored()
+    {
+        var result = await ExecuteAsync(new CreateJobCommand("  ", null, [NewTask()]));
+
+        AssertRefusedAndNothingStored(result, "job.name_required");
+        Assert.Equal(ErrorType.Validation, result.Error.Type);
+    }
+
+    [Fact]
+    public async Task Execute_NoTasksOrAMissingList_IsRefused()
+    {
+        AssertRefusedAndNothingStored(await ExecuteAsync(new CreateJobCommand("Sync", null, [])), "job.tasks_required");
+        AssertRefusedAndNothingStored(await ExecuteAsync(new CreateJobCommand("Sync", null, null)), "job.tasks_required");
+    }
+
+    [Fact]
+    public async Task Execute_ATaskThatIsNull_IsRefusedNamingItsPosition()
+    {
+        var result = await ExecuteAsync(Command(NewTask(), null));
+
+        AssertRefusedAndNothingStored(result, "task.required");
+        Assert.Contains("Task 2", result.Error.Message);
+    }
+
+    [Fact]
+    public async Task Execute_TaskWithoutTypeOrParameters_IsRefused()
+    {
+        AssertRefusedAndNothingStored(
+            await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand(null, Json("{}"))])),
+            "task.type_required");
+        AssertRefusedAndNothingStored(
+            await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand("a", default)])),
+            "task.parameters_invalid");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public async Task Execute_TimeoutNotPositive_IsRefused(int seconds)
+    {
+        var result = await ExecuteAsync(Command(NewTask(timeoutSeconds: seconds)));
+
+        AssertRefusedAndNothingStored(result, "task.timeout_invalid");
+    }
+
+    [Fact]
+    public async Task Execute_TheLargestTimeout_IsAcceptedWithoutOverflow()
+    {
+        var result = await ExecuteAsync(Command(NewTask(timeoutSeconds: int.MaxValue)));
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+    }
+
+    [Fact]
+    public async Task Execute_PlaceholderToALaterTask_IsRefusedAndNothingIsStored()
+    {
+        var result = await ExecuteAsync(Command(NewTask("a", """{"id":"{{tasks.2.output.id}}"}"""), NewTask()));
+
+        AssertRefusedAndNothingStored(result, Job.PlaceholderReferenceInvalidCode);
+    }
+
+    [Fact]
+    public async Task Execute_SaveFails_ReturnsThatError()
+    {
+        _repository.SaveResult = Error.Conflict(IJobRepository.ConcurrencyConflictCode, "changed by someone else");
+
+        var result = await ExecuteAsync(Command());
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(IJobRepository.ConcurrencyConflictCode, result.Error.Code);
+    }
+
+    [Fact]
+    public async Task Execute_NullCommand_Throws()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository).ExecuteAsync(null!, CancellationToken.None));
+    }
+
+    /// <summary>Keeps the jobs in memory and counts what the use case does with them.</summary>
+    private sealed class FakeJobRepository : IJobRepository
+    {
+        public List<Job> Added { get; } = [];
+
+        public int SaveCount { get; private set; }
+
+        public CancellationToken LastToken { get; private set; }
+
+        public Result SaveResult { get; set; } = Result.Success();
+
+        public void Add(Job job) => Added.Add(job);
+
+        public Task<Job?> GetAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(Added.FirstOrDefault(job => job.Id == id));
+
+        public Task<Result> SaveChangesAsync(CancellationToken cancellationToken)
+        {
+            SaveCount++;
+            LastToken = cancellationToken;
+            return Task.FromResult(SaveResult);
+        }
+    }
+}
