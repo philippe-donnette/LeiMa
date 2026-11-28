@@ -22,6 +22,9 @@ public sealed class Job
     /// <summary>The error code for a placeholder that refers to a task that does not run before the task that uses it.</summary>
     public const string PlaceholderReferenceInvalidCode = "task.placeholder_reference_invalid";
 
+    /// <summary>The parameters of a task that was given none: an empty JSON object.</summary>
+    private static readonly JsonElement NoParameters = ParseNoParameters();
+
     /// <summary>The tasks of the job, in position order; the ORM maps this field.</summary>
     private readonly List<JobTask> _tasks = [];
 
@@ -122,7 +125,10 @@ public sealed class Job
             return Error.Validation("task.type_too_long", $"Task {position}: the task type can have at most {TaskTypeMaxLength} characters.");
         }
 
-        if (definition.Parameters.ValueKind != JsonValueKind.Object)
+        var parameters = definition.Parameters.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            ? NoParameters
+            : definition.Parameters;
+        if (parameters.ValueKind != JsonValueKind.Object)
         {
             return Error.Validation("task.parameters_invalid", $"Task {position}: the parameters must be a JSON object.");
         }
@@ -132,13 +138,21 @@ public sealed class Job
             return Error.Validation("task.timeout_invalid", $"Task {position}: the timeout must be greater than zero.");
         }
 
-        var placeholderError = FindPlaceholderError(position, definition.Parameters);
+        var placeholderError = FindPlaceholderError(position, parameters);
         if (placeholderError is not null)
         {
             return placeholderError;
         }
 
-        return new JobTask(position, taskType, definition.Parameters.Clone(), definition.Timeout);
+        return new JobTask(position, taskType, parameters.Clone(), definition.Timeout);
+    }
+
+    /// <summary>Builds the empty JSON object used for a task without parameters; the element stays valid after its parser is gone.</summary>
+    /// <returns>The element <c>{}</c>.</returns>
+    private static JsonElement ParseNoParameters()
+    {
+        using var document = JsonDocument.Parse("{}");
+        return document.RootElement.Clone();
     }
 
     /// <summary>Looks through every string value of the parameters for a placeholder that is wrong (ADR 0004).</summary>

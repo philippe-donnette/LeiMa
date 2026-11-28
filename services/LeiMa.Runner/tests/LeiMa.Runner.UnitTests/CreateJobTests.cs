@@ -106,14 +106,30 @@ public class CreateJobTests
     }
 
     [Fact]
-    public async Task Execute_TaskWithoutTypeOrParameters_IsRefused()
+    public async Task Execute_TaskWithoutType_IsRefused()
     {
-        AssertRefusedAndNothingStored(
-            await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand(null, Json("{}"))])),
-            "task.type_required");
-        AssertRefusedAndNothingStored(
-            await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand("a", default)])),
-            "task.parameters_invalid");
+        var result = await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand(null, Json("{}"))]));
+
+        AssertRefusedAndNothingStored(result, "task.type_required");
+    }
+
+    [Fact]
+    public async Task Execute_TaskWithoutParameters_IsStoredWithAnEmptyObject()
+    {
+        var result = await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand("a", default)]));
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        Assert.Equal(JsonValueKind.Object, result.Value.Tasks[0].Parameters.ValueKind);
+        Assert.Empty(result.Value.Tasks[0].Parameters.EnumerateObject());
+        Assert.Single(_repository.Added);
+    }
+
+    [Fact]
+    public async Task Execute_ParametersNotAnObject_AreRefused()
+    {
+        var result = await ExecuteAsync(new CreateJobCommand("Sync", null, [new CreateTaskCommand("a", Json("[1]"))]));
+
+        AssertRefusedAndNothingStored(result, "task.parameters_invalid");
     }
 
     [Theory]

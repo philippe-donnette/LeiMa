@@ -123,13 +123,25 @@ public class JobCreationTests
     [InlineData("[]")]
     [InlineData("\"text\"")]
     [InlineData("42")]
-    [InlineData("null")]
+    [InlineData("true")]
     public void Create_ParametersNotAnObject_IsRefused(string json) =>
         AssertInvalid(Job.Create("Sync", null, [new TaskDefinition("provider.sync", Json(json))]), "task.parameters_invalid");
 
-    [Fact]
-    public void Create_DefaultParameters_IsRefused() =>
-        AssertInvalid(Job.Create("Sync", null, [new TaskDefinition("provider.sync", default)]), "task.parameters_invalid");
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void Create_NoParameters_AreStoredAsAnEmptyObject(string? json)
+    {
+        var parameters = json is null ? default : Json(json);
+
+        var result = Job.Create("Sync", null, [new TaskDefinition("provider.sync", parameters)]);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        var stored = result.Value.Tasks[0].Parameters;
+        Assert.Equal(JsonValueKind.Object, stored.ValueKind);
+        Assert.Empty(stored.EnumerateObject());
+    }
 
     [Theory]
     [InlineData(0)]

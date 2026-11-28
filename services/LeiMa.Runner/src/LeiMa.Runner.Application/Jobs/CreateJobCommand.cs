@@ -10,6 +10,6 @@ public sealed record CreateJobCommand(string? Name, string? Description, IReadOn
 
 /// <summary>What a client sends for one task of a new job.</summary>
 /// <param name="TaskType">The kind of task, resolved to endpoints by the task provider.</param>
-/// <param name="Parameters">The parameters: a JSON object whose string values may contain placeholders such as <c>{{tasks.1.output.id}}</c>.</param>
+/// <param name="Parameters">The optional parameters: a JSON object whose string values may contain placeholders such as <c>{{tasks.1.output.id}}</c>. Left out, it means no parameters (stored as <c>{}</c>).</param>
 /// <param name="TimeoutSeconds">The task timeout in seconds, or <see langword="null"/> to use the default of the task type.</param>
 public sealed record CreateTaskCommand(string? TaskType, JsonElement Parameters, int? TimeoutSeconds = null);
