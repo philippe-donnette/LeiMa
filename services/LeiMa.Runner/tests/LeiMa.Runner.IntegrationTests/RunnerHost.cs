@@ -1,5 +1,7 @@
 using LeiMa.Common.Testing;
 using LeiMa.Runner.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LeiMa.Runner.IntegrationTests;
@@ -18,7 +20,11 @@ internal static class RunnerHost
         PostgresTestHost.CreateAsync(
             postgres,
             "runner",
-            services => services.AddRunnerInfrastructure(),
+            services =>
+            {
+                services.AddLogging(logging => logging.AddFakeLogging());
+                services.AddRunnerInfrastructure();
+            },
             provider => RunnerDatabase.MigrateAsync(provider, NullLogger.Instance, CancellationToken.None),
             migrateNow: migrate,
             startTime: StartTime);

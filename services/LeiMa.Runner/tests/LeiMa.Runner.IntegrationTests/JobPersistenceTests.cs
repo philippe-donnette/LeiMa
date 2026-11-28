@@ -7,6 +7,7 @@ using LeiMa.Runner.Domain;
 using LeiMa.Runner.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace LeiMa.Runner.IntegrationTests;
 
@@ -130,6 +131,9 @@ public class JobPersistenceTests(PostgreSqlFixture postgres)
         Assert.True(result.IsFailure, "The second save should have lost the race.");
         Assert.Equal(ErrorType.Conflict, result.Error.Type);
         Assert.Equal(IJobRepository.ConcurrencyConflictCode, result.Error.Code);
+        var warning = Assert.Single(host.Services.GetFakeLogCollector().GetSnapshot(), record => record.Level == LogLevel.Warning);
+        Assert.Contains("lost against another writer", warning.Message);
+        Assert.IsType<DbUpdateConcurrencyException>(warning.Exception);
 
         await using var check = host.NewScope();
         Assert.Equal("first writer", (await LoadAsync(check, job.Id)).Name);

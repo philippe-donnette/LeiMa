@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\LeiMa.Runner.Domain\LeiMa.Runner.Domain.csproj" />
     <ProjectReference Include="..\..\src\LeiMa.Runner.Application\LeiMa.Runner.Application.csproj" />
   </ItemGroup>

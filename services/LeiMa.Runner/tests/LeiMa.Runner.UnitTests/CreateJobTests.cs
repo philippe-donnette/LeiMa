@@ -3,6 +3,8 @@ using LeiMa.Common;
 using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Application.Repository;
 using LeiMa.Runner.Domain;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace LeiMa.Runner.UnitTests;
 
@@ -10,6 +12,8 @@ namespace LeiMa.Runner.UnitTests;
 public class CreateJobTests
 {
     private readonly FakeJobRepository _repository = new();
+
+    private readonly FakeLogger<CreateJob> _logger = new();
 
     private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
 
@@ -20,7 +24,7 @@ public class CreateJobTests
         new("Nightly sync", "Copies customers", tasks.Length == 0 ? [NewTask()] : tasks);
 
     private Task<Result<JobDetails>> ExecuteAsync(CreateJobCommand command, CancellationToken cancellationToken = default, JobLimits? limits = null) =>
-        new CreateJob(_repository, limits ?? JobLimits.Default).ExecuteAsync(command, cancellationToken);
+        new CreateJob(_repository, limits ?? JobLimits.Default, _logger).ExecuteAsync(command, cancellationToken);
 
     private void AssertRefusedAndNothingStored(Result<JobDetails> result, string code)
     {
@@ -190,9 +194,45 @@ public class CreateJobTests
     }
 
     [Fact]
+    public async Task Execute_CreatedJob_LogsOneInformationWithTheIdAndTheTaskCount()
+    {
+        var result = await ExecuteAsync(Command(NewTask(), NewTask()));
+
+        var record = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Equal(LogLevel.Information, record.Level);
+        Assert.Equal($"Created job {result.Value.Id} with 2 tasks", record.Message);
+    }
+
+    [Fact]
+    public async Task Execute_RefusedRequest_LogsTheErrorCodeButNothingFromTheRequest()
+    {
+        var command = new CreateJobCommand("  ", "private description", [NewTask(parameters: """{"token":"s3cr3t-value"}""")]);
+
+        await ExecuteAsync(command);
+
+        var record = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Equal(LogLevel.Information, record.Level);
+        Assert.Equal("Refused a new job: job.name_required", record.Message);
+        Assert.DoesNotContain("s3cr3t-value", record.Message);
+        Assert.DoesNotContain("private description", record.Message);
+    }
+
+    [Fact]
+    public async Task Execute_SaveFails_LogsAWarningWithTheErrorCode()
+    {
+        _repository.SaveResult = Error.Conflict(IJobRepository.ConcurrencyConflictCode, "changed by someone else");
+
+        await ExecuteAsync(Command());
+
+        var record = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Equal(LogLevel.Warning, record.Level);
+        Assert.Contains(IJobRepository.ConcurrencyConflictCode, record.Message);
+    }
+
+    [Fact]
     public async Task Execute_NullCommand_Throws()
     {
-        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, JobLimits.Default).ExecuteAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, JobLimits.Default, _logger).ExecuteAsync(null!, CancellationToken.None));
     }
 
     /// <summary>Keeps the jobs in memory and counts what the use case does with them.</summary>
