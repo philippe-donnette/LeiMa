@@ -6,8 +6,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LeiMa.Runner.IntegrationTests;
 
-/// <summary>Creates the shared test host with the Runner's own registration, migration and clock start.</summary>
-internal static class RunnerHost
+/// <summary>Creates the shared test host for persistence tests: the Runner's own registration, migration and clock start, without the web Api.</summary>
+internal static class RunnerPersistenceHost
 {
     /// <summary>The time the fake clock starts at.</summary>
     public static readonly DateTimeOffset StartTime = new(2026, 11, 20, 10, 0, 0, TimeSpan.Zero);
