@@ -1,28 +1,27 @@
 using LeiMa.Common.AspNetCore;
 using LeiMa.Runner.Application.Jobs;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace LeiMa.Runner.Api;
 
 /// <summary>The HTTP endpoints for jobs. Each one calls a use case of the Application layer and maps its result to HTTP.</summary>
 internal static class JobEndpoints
 {
-    /// <summary>The largest request body accepted when creating a job, in bytes (1 MB).</summary>
-    public const long MaxCreateRequestBodyBytes = 1_048_576;
-
-    /// <summary>Adds the job endpoints under <c>/jobs</c>.</summary>
+    /// <summary>Adds the job endpoints under <c>/jobs</c>; the body limit is read from the configured <see cref="RunnerLimitsOptions"/>.</summary>
     /// <param name="app">The route builder of the application.</param>
     /// <returns>The same route builder, for chaining.</returns>
     public static IEndpointRouteBuilder MapJobEndpoints(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
 
+        var limits = app.ServiceProvider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value;
         var jobs = app.MapGroup("/jobs").WithTags("Jobs");
 
         // Anonymous on purpose until story #54 adds authorization (there is no identity service yet).
         jobs.MapPost(string.Empty, CreateAsync)
-            .WithMetadata(new RequestSizeLimitAttribute(MaxCreateRequestBodyBytes))
+            .WithMetadata(new RequestBodyLimit(limits.MaxRequestBodyBytes))
             .AllowAnonymous()
             .Produces<JobDetails>(StatusCodes.Status201Created)
             .ProducesProblem(StatusCodes.Status400BadRequest)

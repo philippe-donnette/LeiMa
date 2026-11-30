@@ -179,10 +179,10 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
     }
 
     // The in-memory test server does not enforce body size limits, so a big request cannot show the 413 here.
-    // Kestrel enforces the limit the endpoint declares (checked by hand: a 2 MB request got 413 ProblemDetails),
-    // so this test pins what the endpoint declares.
+    // Kestrel enforces the limit the endpoint declares (checked by hand: with the default, a 2 MB request got 413
+    // ProblemDetails; with a 5 MB limit the same request passed the size check), so these tests pin what the endpoint declares.
     [RequiresDockerFact]
-    public async Task Post_Endpoint_DeclaresAOneMegabyteBodyLimit()
+    public async Task Post_Endpoint_DeclaresAOneMegabyteBodyLimitByDefault()
     {
         await using var api = await RunnerApiHost.CreateAsync(postgres);
 
@@ -190,6 +190,26 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
 
         Assert.NotNull(limit);
         Assert.Equal(OneMegabyte, limit.MaxRequestBodySize);
+    }
+
+    [RequiresDockerFact]
+    public async Task Post_Endpoint_DeclaresTheConfiguredBodyLimit()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxRequestBodyBytes", "5000000"));
+
+        var limit = api.FindEndpoint("POST", "/jobs").Metadata.GetMetadata<IRequestSizeLimitMetadata>();
+
+        Assert.NotNull(limit);
+        Assert.Equal(5_000_000, limit.MaxRequestBodySize);
+    }
+
+    [RequiresDockerFact]
+    public async Task Startup_BodyLimitOutOfRange_StopsTheService()
+    {
+        var error = await Assert.ThrowsAnyAsync<Exception>(
+            () => RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxRequestBodyBytes", "10")));
+
+        Assert.Contains("MaxRequestBodyBytes", error.ToString());
     }
 
     [RequiresDockerFact]
