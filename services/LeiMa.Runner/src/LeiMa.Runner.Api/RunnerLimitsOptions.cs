@@ -17,6 +17,10 @@ public sealed class RunnerLimitsOptions
     [Range(1, 604_800)]
     public int MaxTaskTimeoutSeconds { get; set; } = 86_400;
 
+    /// <summary>Gets or sets the largest request body accepted when creating a job, in bytes (1 KB to 100 MB; 1 MB by default).</summary>
+    [Range(1_024, 104_857_600)]
+    public int MaxRequestBodyBytes { get; set; } = 1_048_576;
+
     /// <summary>Turns the configured values into the limits the domain applies.</summary>
     /// <returns>The limits.</returns>
     public JobLimits ToLimits() => new(MaxTasksPerJob, TimeSpan.FromSeconds(MaxTaskTimeoutSeconds));
