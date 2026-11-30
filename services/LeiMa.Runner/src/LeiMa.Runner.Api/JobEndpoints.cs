@@ -1,0 +1,44 @@
+using LeiMa.Common.AspNetCore;
+using LeiMa.Runner.Application.Jobs;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace LeiMa.Runner.Api;
+
+/// <summary>The HTTP endpoints for jobs. Each one calls a use case of the Application layer and maps its result to HTTP.</summary>
+internal static class JobEndpoints
+{
+    /// <summary>The largest request body accepted when creating a job, in bytes (1 MB).</summary>
+    public const long MaxCreateRequestBodyBytes = 1_048_576;
+
+    /// <summary>Adds the job endpoints under <c>/jobs</c>.</summary>
+    /// <param name="app">The route builder of the application.</param>
+    /// <returns>The same route builder, for chaining.</returns>
+    public static IEndpointRouteBuilder MapJobEndpoints(this IEndpointRouteBuilder app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+
+        var jobs = app.MapGroup("/jobs").WithTags("Jobs");
+
+        // Anonymous on purpose until story #54 adds authorization (there is no identity service yet).
+        jobs.MapPost(string.Empty, CreateAsync)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxCreateRequestBodyBytes))
+            .AllowAnonymous()
+            .Produces<JobDetails>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge);
+
+        return app;
+    }
+
+    /// <summary>Creates a queued job: <c>201 Created</c> with the job and its location, or a ProblemDetails response when the request is refused.</summary>
+    /// <param name="command">The request body.</param>
+    /// <param name="createJob">The use case.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The HTTP result.</returns>
+    private static async Task<IResult> CreateAsync(CreateJobCommand command, CreateJob createJob, CancellationToken cancellationToken)
+    {
+        var result = await createJob.ExecuteAsync(command, cancellationToken);
+        return result.ToHttpResult(job => Results.Created($"/jobs/{job.Id}", job));
+    }
+}

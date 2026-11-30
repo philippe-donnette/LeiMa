@@ -1,0 +1,80 @@
+using LeiMa.Common.Testing;
+using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Domain;
+using LeiMa.Runner.Infrastructure;
+using LeiMa.Runner.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace LeiMa.Runner.IntegrationTests;
+
+/// <summary>The whole Runner Api running in memory on one new, migrated test database, with an HTTP client for it.</summary>
+internal sealed class RunnerApiHost : IAsyncDisposable
+{
+    private readonly LeiMaWebApplicationFactory<Program> _factory;
+
+    private RunnerApiHost(LeiMaWebApplicationFactory<Program> factory)
+    {
+        _factory = factory;
+        Client = factory.CreateClient();
+    }
+
+    /// <summary>Gets the client that sends requests to the Api.</summary>
+    public HttpClient Client { get; }
+
+    /// <summary>Starts the Api on a new database in the shared container and applies the migrations.</summary>
+    /// <param name="postgres">The shared PostgreSQL fixture.</param>
+    /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:Limits:MaxTasksPerJob</c>.</param>
+    /// <returns>The host; dispose it when done.</returns>
+    public static async Task<RunnerApiHost> CreateAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings)
+    {
+        var factory = new LeiMaWebApplicationFactory<Program>()
+            .WithSetting($"ConnectionStrings:{DependencyInjection.ConnectionStringName}", await postgres.CreateDatabaseAsync());
+        foreach (var (key, value) in settings)
+        {
+            factory.WithSetting(key, value);
+        }
+
+        await RunnerDatabase.MigrateAsync(factory.Services, NullLogger.Instance, CancellationToken.None);
+        return new RunnerApiHost(factory);
+    }
+
+    /// <summary>Loads a job straight from the database, in its own scope, to check what the Api stored.</summary>
+    /// <param name="id">The id of the job.</param>
+    /// <returns>The job, or <see langword="null"/> if none has that id.</returns>
+    public async Task<Job?> LoadJobAsync(Guid id)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IJobRepository>().GetAsync(id, CancellationToken.None);
+    }
+
+    /// <summary>Finds the endpoint the Api maps for a method and route, to inspect its metadata.</summary>
+    /// <param name="method">The HTTP method, such as <c>POST</c>.</param>
+    /// <param name="route">The route pattern, such as <c>/jobs</c>.</param>
+    /// <returns>The endpoint.</returns>
+    public RouteEndpoint FindEndpoint(string method, string route)
+    {
+        var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToList();
+        return endpoints.SingleOrDefault(endpoint => string.Equals(endpoint.RoutePattern.RawText?.TrimEnd('/'), route.TrimEnd('/'), StringComparison.Ordinal)
+                && endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains(method) == true)
+            ?? throw new InvalidOperationException(
+                $"No {method} endpoint for '{route}'. Mapped: {string.Join(", ", endpoints.Select(e => $"'{e.RoutePattern.RawText}'"))}");
+    }
+
+    /// <summary>Counts the jobs in the database.</summary>
+    /// <returns>The number of jobs.</returns>
+    public async Task<int> CountJobsAsync()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<RunnerDbContext>().Jobs.CountAsync();
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        Client.Dispose();
+        await _factory.DisposeAsync();
+    }
+}

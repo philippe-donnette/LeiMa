@@ -6,6 +6,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\LeiMa.Runner.Api\LeiMa.Runner.Api.csproj" />
     <ProjectReference Include="..\..\src\LeiMa.Runner.Infrastructure\LeiMa.Runner.Infrastructure.csproj" />
   </ItemGroup>
 
