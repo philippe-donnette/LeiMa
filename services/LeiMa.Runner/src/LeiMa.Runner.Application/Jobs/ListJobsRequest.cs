@@ -7,4 +7,6 @@ namespace LeiMa.Runner.Application.Jobs;
 /// <param name="Page">The page number, 1 or more; default 1.</param>
 /// <param name="PageSize">The page size, 1 up to the configured maximum; default 20.</param>
 /// <param name="IncludeDeleted"><c>true</c> to list soft-deleted jobs too; default <c>false</c>.</param>
-public sealed record ListJobsRequest(string? Page = null, string? PageSize = null, string? IncludeDeleted = null);
+/// <param name="Name">Text the job name must contain, case-insensitive.</param>
+/// <param name="Description">Text the job description must contain, case-insensitive.</param>
+public sealed record ListJobsRequest(string? Page = null, string? PageSize = null, string? IncludeDeleted = null, string? Name = null, string? Description = null);

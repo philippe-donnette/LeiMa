@@ -37,6 +37,8 @@ public class ListJobsTests
         Assert.Equal(1, query.Page);
         Assert.Equal(JobListLimits.DefaultPageSize, query.PageSize);
         Assert.False(query.IncludeDeleted);
+        Assert.Null(query.Name);
+        Assert.Null(query.Description);
     }
 
     [Fact]
@@ -120,6 +122,15 @@ public class ListJobsTests
     [InlineData("1")]
     public async Task Execute_BadIncludeDeleted_IsRefused(string text) =>
         await AssertRefusedAsync(new ListJobsRequest(IncludeDeleted: text), "query.include_deleted_invalid");
+
+    [Fact]
+    public async Task Execute_TextFilters_AreTrimmedAndBlankMeansNone()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(Name: "  sync ", Description: "   "));
+
+        Assert.Equal("sync", query.Name);
+        Assert.Null(query.Description);
+    }
 
     [Fact]
     public async Task Execute_NullRequest_Throws()

@@ -49,8 +49,13 @@ internal static class JobListQueryParser
             return includeDeleted.Error;
         }
 
-        return new JobListQuery(page.Value, pageSize.Value, includeDeleted.Value);
+        return new JobListQuery(page.Value, pageSize.Value, includeDeleted.Value, Clean(request.Name), Clean(request.Description));
     }
+
+    /// <summary>Trims a text filter; blank means no filter.</summary>
+    /// <param name="text">What the client sent.</param>
+    /// <returns>The trimmed text, or <see langword="null"/> if it is missing or blank.</returns>
+    private static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 
     /// <summary>Cuts what the client sent so that an error message does not repeat a long value.</summary>
     /// <param name="text">The client's value.</param>
