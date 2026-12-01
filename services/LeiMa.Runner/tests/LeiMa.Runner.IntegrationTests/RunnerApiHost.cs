@@ -27,6 +27,12 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     /// <summary>Gets the time on the fake clock the Api uses, which only moves when the test advances it.</summary>
     public DateTimeOffset Now => _factory.Clock.GetUtcNow();
 
+    /// <summary>Gets a service from the Api's container, for example to check what configuration produced.</summary>
+    /// <typeparam name="T">The service type.</typeparam>
+    /// <returns>The service.</returns>
+    public T GetRequiredService<T>()
+        where T : notnull => _factory.Services.GetRequiredService<T>();
+
     /// <summary>Starts the Api on a new database in the shared container and applies the migrations.</summary>
     /// <param name="postgres">The shared PostgreSQL fixture.</param>
     /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:Limits:MaxTasksPerJob</c>.</param>

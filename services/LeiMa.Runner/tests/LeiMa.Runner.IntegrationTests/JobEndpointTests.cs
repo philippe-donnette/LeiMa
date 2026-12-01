@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using LeiMa.Common.Testing;
+using LeiMa.Runner.Application.Jobs;
 using Microsoft.AspNetCore.Http.Metadata;
 
 namespace LeiMa.Runner.IntegrationTests;
@@ -73,6 +74,25 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
             Assert.Equal(JsonValueKind.Null, task.GetProperty("startedAt").ValueKind);
             Assert.Equal(JsonValueKind.Null, task.GetProperty("finishedAt").ValueKind);
         }
+    }
+
+    [RequiresDockerFact]
+    public async Task Limits_MaxPageSize_DefaultsToOneHundredAndCanBeConfigured()
+    {
+        await using var defaults = await RunnerApiHost.CreateAsync(postgres);
+        await using var configured = await RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxPageSize", "25"));
+
+        Assert.Equal(100, defaults.GetRequiredService<JobListLimits>().MaxPageSize);
+        Assert.Equal(25, configured.GetRequiredService<JobListLimits>().MaxPageSize);
+    }
+
+    [RequiresDockerFact]
+    public async Task Startup_MaxPageSizeOutOfRange_StopsTheService()
+    {
+        var error = await Assert.ThrowsAnyAsync<Exception>(
+            () => RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxPageSize", "0")));
+
+        Assert.Contains("MaxPageSize", error.ToString());
     }
 
     [RequiresDockerFact]

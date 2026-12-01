@@ -8,7 +8,11 @@ internal sealed class FakeJobReadStore : IJobReadStore
 {
     public JobDetails? Job { get; set; }
 
+    public PagedResult<JobSummary> Page { get; set; } = new([], 1, 20, 0);
+
     public Guid? LastId { get; private set; }
+
+    public JobListQuery? LastQuery { get; private set; }
 
     public CancellationToken LastToken { get; private set; }
 
@@ -20,5 +24,13 @@ internal sealed class FakeJobReadStore : IJobReadStore
         LastId = id;
         LastToken = cancellationToken;
         return Task.FromResult(Job);
+    }
+
+    public Task<PagedResult<JobSummary>> ListAsync(JobListQuery query, CancellationToken cancellationToken)
+    {
+        Calls++;
+        LastQuery = query;
+        LastToken = cancellationToken;
+        return Task.FromResult(Page);
     }
 }

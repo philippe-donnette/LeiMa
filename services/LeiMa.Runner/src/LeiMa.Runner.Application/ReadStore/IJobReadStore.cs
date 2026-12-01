@@ -13,4 +13,10 @@ public interface IJobReadStore
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The job, or <see langword="null"/> if no job has that id.</returns>
     Task<JobDetails?> GetAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Lists the jobs that match the query, newest first (by creation time, then id).</summary>
+    /// <param name="query">The validated query.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The requested page and the number of jobs that match in all.</returns>
+    Task<PagedResult<JobSummary>> ListAsync(JobListQuery query, CancellationToken cancellationToken);
 }

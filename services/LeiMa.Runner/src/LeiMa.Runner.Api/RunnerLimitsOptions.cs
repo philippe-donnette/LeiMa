@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Domain;
 
 namespace LeiMa.Runner.Api;
@@ -21,7 +22,15 @@ public sealed class RunnerLimitsOptions
     [Range(1_024, 104_857_600)]
     public int MaxRequestBodyBytes { get; set; } = 1_048_576;
 
+    /// <summary>Gets or sets the largest page size a client may ask for when listing jobs.</summary>
+    [Range(1, 1000)]
+    public int MaxPageSize { get; set; } = 100;
+
     /// <summary>Turns the configured values into the limits the domain applies.</summary>
     /// <returns>The limits.</returns>
     public JobLimits ToLimits() => new(MaxTasksPerJob, TimeSpan.FromSeconds(MaxTaskTimeoutSeconds));
+
+    /// <summary>Turns the configured values into the paging limits for listing jobs.</summary>
+    /// <returns>The limits.</returns>
+    public JobListLimits ToJobListLimits() => new(MaxPageSize);
 }
