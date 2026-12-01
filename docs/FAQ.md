@@ -132,3 +132,22 @@ In PowerShell, set the variable first: `$env:ConnectionStrings__runner = "Host=l
 
 ### Tasks come back in the wrong order after a database change
 `GetAsync` orders the tasks by `Position` in the query. Without it, EF orders only by the job id and PostgreSQL happens to return the tasks in position order because of the unique `(JobId, Position)` index, which is not guaranteed. A test drops that index and reverses the stored positions to prove the explicit ordering works. Keep the `OrderBy` when changing the query.
+
+## Runner API
+
+### The Api refuses to start with "DataAnnotation validation failed for 'RunnerLimitsOptions'"
+**Cause:** a value under `Runner:Limits` is outside its allowed range, for example `MaxTasksPerJob` set to `0` or `MaxRequestBodyBytes` under 1024. The limits are checked when the service starts, so a wrong value stops it at once instead of causing odd refusals later.
+
+**Fix:** correct the value in `appsettings.json`, the environment (`Runner__Limits__MaxTasksPerJob`) or whichever source sets it. The message names the setting and the allowed range. The keys, defaults and ranges are listed in the Runner `CLAUDE.md`.
+
+### My job is refused with `task.placeholder_invalid` or `task.placeholder_reference_invalid`
+A placeholder has the form `{{tasks.<n>.output.<path>}}`, for example `{{tasks.1.output.items[0].id}}`.
+- `task.placeholder_invalid`: the text is not well formed. Common causes: spaces inside the braces (`{{ tasks.1.output.id }}`), a missing closing `}}`, `output` without a path, or a task number of `0` or a letter. To write the characters `{{` as plain text, use `\{{`.
+- `task.placeholder_reference_invalid`: `<n>` must be the position of an **earlier** task. A task cannot use its own output or the output of a later one, and the task must exist.
+
+The message names the task (`Task 2: ...`). Placeholders are checked when the job is created; whether the output really has that path is only known when the task runs.
+
+### A test that sends a request over the size limit gets 201, not 413
+**Cause:** the in-memory test server used by `WebApplicationFactory` does not enforce request body size limits. Kestrel, the real server, does.
+
+**What to do:** do not try to prove the 413 in an integration test. Test what the endpoint declares (its `IRequestSizeLimitMetadata`, as `JobEndpointTests` does) and check the real behaviour by hand: start the Api and post a body over the limit with `curl`; it answers `413` with ProblemDetails.

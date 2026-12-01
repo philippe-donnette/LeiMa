@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton plus persistence (Stories #36 and #41). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, the migrator and the integration tests exist; the job features (API, queue, execution) are in the backlog (stories #42 to #54).
+**State:** skeleton, persistence and job creation (Stories #36, #41 and #42). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, the migrator, the integration tests and `POST /jobs` exist; the other job features (read, update, delete, queue, execution, control, authorization) are in the backlog (stories #43 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -10,8 +10,62 @@ Runs jobs made of ordered tasks against external provider APIs and keeps their s
 - Does not own provider credentials or user identity: tokens come from LeiMa.Identity.Api (not built yet) through `ITokenProvider`.
 
 ## Public API / events
-- Now: `/health/live` and `/health/ready` (anonymous). Unknown routes return a ProblemDetails response.
-- Planned: create, read, update, delete (soft and hard), stop, cancel and restart for jobs. No events yet.
+- Now: `/health/live` and `/health/ready` (anonymous), and `POST /jobs`. Unknown routes return a ProblemDetails response.
+- Planned: read, update, delete (soft and hard), stop, cancel and restart for jobs. No events yet.
+- **Authorization:** `POST /jobs` is anonymous until story #54 (there is no identity service yet). This is a deliberate exception to "authorization on every endpoint"; do not expose the Runner beyond local development before #54.
+
+### POST /jobs
+Creates a queued job. Request:
+```json
+{
+  "name": "Nightly sync",
+  "description": "optional",
+  "tasks": [
+    { "taskType": "provider.list", "parameters": { "page": 1 }, "timeoutSeconds": 90 },
+    { "taskType": "provider.sync", "parameters": { "customerId": "{{tasks.1.output.items[0].id}}" } }
+  ]
+}
+```
+- Positions are the order of `tasks` (1 to n). `parameters` is optional (stored as `{}`) and must be a JSON object; `timeoutSeconds` is optional (the task type's default applies, ADR 0004). Names are at most 200 characters, descriptions 2000, task types 100.
+- Success: `201 Created`, header `Location: /jobs/{id}` and the job: `id`, `name`, `description`, `status` (`Queued`), and `tasks` with `position`, `taskType`, `parameters` (placeholders as sent), `timeoutSeconds` and `status` (`Pending`). `GET /jobs/{id}` (#43) will return the same shape.
+- Refused requests return ProblemDetails with the `code` extension and store nothing: `400` for the rules below, `413` for a body over the limit, `415` for a body that is not JSON. Malformed JSON and an empty body are `400`.
+- Any non-empty task type is accepted; unknown types are only rejected once the task provider exists (#46).
+
+| Code | Refused when |
+|---|---|
+| `job.name_required`, `job.name_too_long`, `job.description_too_long` | the name is missing or blank, or the name or description is too long |
+| `job.tasks_required`, `job.too_many_tasks` | there are no tasks, or more than `MaxTasksPerJob` |
+| `task.required` | an item of `tasks` is `null` |
+| `task.type_required`, `task.type_too_long` | the task type is missing or too long |
+| `task.parameters_invalid` | `parameters` is not a JSON object (a string, number, `true` or an array) |
+| `task.timeout_invalid`, `task.timeout_too_long` | the timeout is zero or negative, or above `MaxTaskTimeoutSeconds` |
+| `task.placeholder_invalid` | a placeholder is not well formed |
+| `task.placeholder_reference_invalid` | a placeholder refers to the same task, a later task or a task that does not exist |
+
+Error messages name the task (`Task 2: ...`). They and the logs never contain the request itself (names and parameters may hold sensitive data); the log has job ids, task counts and error codes.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"POST /jobs"| E["JobEndpoints<br/>(Api)"]
+    E --> U["CreateJob<br/>(Application)"]
+    U -->|"Job.Create validates"| D["Job, JobLimits<br/>(Domain)"]
+    U -->|"Add, SaveChangesAsync"| R["IJobRepository<br/>(PostgreSQL)"]
+    E -->|"201 or ProblemDetails"| C
+```
+
+### Placeholders
+A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
+
+### Limits (configuration)
+Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
+
+| Key | Default | Allowed | Applies to |
+|---|---|---|---|
+| `MaxTasksPerJob` | 100 | 1 to 1000 | tasks in one job |
+| `MaxTaskTimeoutSeconds` | 86400 | 1 to 604800 | `timeoutSeconds` of a task |
+| `MaxRequestBodyBytes` | 1048576 | 1024 to 104857600 | the body of `POST /jobs` (HTTP 413 above it) |
+
+The first two become `JobLimits`, which the domain applies; the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
 
 ## Data
 - PostgreSQL, database `runner` (one database per service), connection string name `runner`.
@@ -36,13 +90,13 @@ flowchart LR
 ## Project layout
 ```
 LeiMa.Runner.slnx
-src/LeiMa.Runner.Domain          Job, JobTask and their rules (validated in Job.Create), no dependencies
-src/LeiMa.Runner.Application     use cases and ports (interfaces such as Repository/IJobRepository), depends on Domain
+src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create), no dependencies
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob and its command and JobDetails records) and ports (interfaces such as Repository/IJobRepository), depends on Domain
 src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, Migrations/), HTTP clients, queue, background service; depends on Application
-src/LeiMa.Runner.Api             endpoints and composition root; depends on Application and Infrastructure
+src/LeiMa.Runner.Api             endpoints (JobEndpoints), options and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
 tests/LeiMa.Runner.UnitTests         domain rules, no database
-tests/LeiMa.Runner.IntegrationTests  repository and migrations against a real PostgreSQL container (needs Docker)
+tests/LeiMa.Runner.IntegrationTests  repository, migrations and the HTTP endpoints against a real PostgreSQL container (needs Docker)
 tests/LeiMa.Runner.ArchitectureTests layer dependencies
 ```
 
@@ -51,7 +105,7 @@ tests/LeiMa.Runner.ArchitectureTests layer dependencies
 # Everything locally (PostgreSQL, the Runner and the Aspire dashboard at http://localhost:15888); needs Docker
 dotnet run --project aspire/LeiMa.AppHost
 
-# Only the Api, without PostgreSQL
+# Only the Api, without PostgreSQL (health endpoints; POST /jobs needs the database)
 dotnet run --project services/LeiMa.Runner/src/LeiMa.Runner.Api
 
 dotnet test services/LeiMa.Runner/LeiMa.Runner.slnx
@@ -66,6 +120,8 @@ Restoring needs `LEIMA_NUGET_OWNER` and `LEIMA_NUGET_TOKEN` (see [LeiMa.Common](
 ## Conventions / gotchas
 - Every code element, public or not, needs an XML documentation comment (`GenerateDocumentationFile` plus StyleCop rule SA1600 only, in `src`); the build fails without it.
 - References point inward only. Domain and Application must not use an ORM, ASP.NET Core or a cloud SDK; the architecture tests enforce this. Persistence and cloud access go behind ports in Application (ADR 0003).
-- Keep it light: no mediator library, no generic repositories, no separate persistence model (ADR 0003).
+- Keep it light: no mediator library, no generic repositories, no separate persistence model (ADR 0003). The Api binds straight to the Application command records and returns `JobDetails`, so there are no copy records in the Api.
+- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock.
+- Never log or echo request data (names, descriptions, parameters); log ids, counts and error codes (see `CreateJob`).
 - A task start must be idempotent: the key sent to providers is `<taskId>:<run>` (ADR 0004).
 - Stop never interrupts a running task; cancel only applies to jobs that are not running (ADR 0004).
