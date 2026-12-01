@@ -231,6 +231,34 @@ public class JobCreationTests
     }
 
     [Fact]
+    public void Create_NewJob_HasNoTimestampsUntilItIsSaved()
+    {
+        var job = Job.Create("Sync", null, [ValidTask(), ValidTask()]).Value;
+
+        Assert.Equal(default, job.CreatedAt);
+        Assert.Equal(default, job.UpdatedAt);
+        Assert.All(job.Tasks, task =>
+        {
+            Assert.Equal(default, task.CreatedAt);
+            Assert.Equal(default, task.UpdatedAt);
+        });
+    }
+
+    [Fact]
+    public void Create_NewJob_HasNotStartedOrFinished()
+    {
+        var job = Job.Create("Sync", null, [ValidTask(), ValidTask()]).Value;
+
+        Assert.Null(job.StartedAt);
+        Assert.Null(job.FinishedAt);
+        Assert.All(job.Tasks, task =>
+        {
+            Assert.Null(task.StartedAt);
+            Assert.Null(task.FinishedAt);
+        });
+    }
+
+    [Fact]
     public void Create_ExactlyTheMaximumNumberOfTasks_IsAccepted()
     {
         var tasks = Enumerable.Range(0, JobLimits.Default.MaxTasksPerJob).Select(_ => ValidTask()).ToList();

@@ -183,4 +183,35 @@ public class MigrationTests(PostgreSqlFixture postgres)
 
         Assert.Equal(PostgresErrorCodes.UniqueViolation, error.SqlState);
     }
+
+    [RequiresDockerFact]
+    public async Task Schema_StartAndFinishColumns_AreOptionalTimestamps()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+
+        var columns = await host.QueryAsync(
+            """SELECT table_name || '.' || column_name || ':' || data_type || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND column_name IN ('StartedAt', 'FinishedAt') ORDER BY 1""");
+
+        Assert.Equal(
+            [
+                "job_tasks.FinishedAt:timestamp with time zone:YES",
+                "job_tasks.StartedAt:timestamp with time zone:YES",
+                "jobs.FinishedAt:timestamp with time zone:YES",
+                "jobs.StartedAt:timestamp with time zone:YES",
+            ],
+            columns);
+    }
+
+    [RequiresDockerFact]
+    public async Task Schema_JobListIndexes_AreOrderedNewestFirst()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+
+        var definitions = await host.QueryAsync(
+            """SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'jobs' AND indexname IN ('IX_jobs_CreatedAt_Id', 'IX_jobs_Status_CreatedAt') ORDER BY indexname""");
+
+        Assert.Equal(2, definitions.Count);
+        Assert.Contains("(\"CreatedAt\" DESC, \"Id\" DESC)", definitions[0]);
+        Assert.Contains("(\"Status\", \"CreatedAt\" DESC)", definitions[1]);
+    }
 }

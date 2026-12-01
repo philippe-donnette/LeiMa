@@ -1,6 +1,5 @@
 using System.Text.Json;
 using LeiMa.Common;
-using LeiMa.Common.EntityFrameworkCore;
 using LeiMa.Common.Testing;
 using LeiMa.Runner.Application.Repository;
 using LeiMa.Runner.Domain;
@@ -174,12 +173,16 @@ public class JobPersistenceTests(PostgreSqlFixture postgres)
         await using var scope = host.NewScope();
         var loaded = await LoadAsync(scope, job.Id);
 
-        foreach (var entity in new object[] { loaded }.Concat(loaded.Tasks))
+        Assert.Equal(RunnerPersistenceHost.StartTime, loaded.CreatedAt);
+        Assert.Equal(RunnerPersistenceHost.StartTime, loaded.UpdatedAt);
+        Assert.Equal(TimeSpan.Zero, loaded.CreatedAt.Offset);
+        Assert.Equal(2, loaded.Tasks.Count);
+        Assert.All(loaded.Tasks, task =>
         {
-            Assert.Equal(RunnerPersistenceHost.StartTime, Context(scope).CreatedAt(entity));
-            Assert.Equal(RunnerPersistenceHost.StartTime, Context(scope).UpdatedAt(entity));
-            Assert.Equal(TimeSpan.Zero, Context(scope).CreatedAt(entity).Offset);
-        }
+            Assert.Equal(RunnerPersistenceHost.StartTime, task.CreatedAt);
+            Assert.Equal(RunnerPersistenceHost.StartTime, task.UpdatedAt);
+            Assert.Equal(TimeSpan.Zero, task.CreatedAt.Offset);
+        });
     }
 
     [RequiresDockerFact]
@@ -199,8 +202,8 @@ public class JobPersistenceTests(PostgreSqlFixture postgres)
 
         await using var check = host.NewScope();
         var reloaded = await LoadAsync(check, job.Id);
-        Assert.Equal(RunnerPersistenceHost.StartTime, Context(check).CreatedAt(reloaded));
-        Assert.Equal(RunnerPersistenceHost.StartTime.AddMinutes(5), Context(check).UpdatedAt(reloaded));
+        Assert.Equal(RunnerPersistenceHost.StartTime, reloaded.CreatedAt);
+        Assert.Equal(RunnerPersistenceHost.StartTime.AddMinutes(5), reloaded.UpdatedAt);
     }
 
     [RequiresDockerFact]
@@ -222,5 +225,55 @@ public class JobPersistenceTests(PostgreSqlFixture postgres)
         var reloaded = (await LoadAsync(check, job.Id)).DeletedAt;
         Assert.Equal(deletedAt, reloaded);
         Assert.Equal(TimeSpan.Zero, reloaded!.Value.Offset);
+    }
+
+    [RequiresDockerFact]
+    public async Task SaveAndLoad_NewJob_HasNoStartOrFinishTime()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a", "b");
+        await SaveNewAsync(host, job);
+
+        await using var scope = host.NewScope();
+        var loaded = await LoadAsync(scope, job.Id);
+
+        Assert.Null(loaded.StartedAt);
+        Assert.Null(loaded.FinishedAt);
+        Assert.All(loaded.Tasks, task =>
+        {
+            Assert.Null(task.StartedAt);
+            Assert.Null(task.FinishedAt);
+        });
+    }
+
+    [RequiresDockerFact]
+    public async Task Save_StartAndFinishTimes_ForJobAndTask_AreStoredAndReadBackAsUtc()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a");
+        await SaveNewAsync(host, job);
+        var jobStarted = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.FromHours(2));
+        var jobFinished = new DateTimeOffset(2026, 11, 20, 12, 30, 0, TimeSpan.FromHours(2));
+        var taskStarted = new DateTimeOffset(2026, 11, 20, 10, 5, 0, TimeSpan.Zero);
+        var taskFinished = new DateTimeOffset(2026, 11, 20, 10, 25, 0, TimeSpan.Zero);
+
+        await using (var scope = host.NewScope())
+        {
+            var loaded = await LoadAsync(scope, job.Id);
+            Context(scope).Entry(loaded).Property(j => j.StartedAt).CurrentValue = jobStarted;
+            Context(scope).Entry(loaded).Property(j => j.FinishedAt).CurrentValue = jobFinished;
+            Context(scope).Entry(loaded.Tasks[0]).Property(t => t.StartedAt).CurrentValue = taskStarted;
+            Context(scope).Entry(loaded.Tasks[0]).Property(t => t.FinishedAt).CurrentValue = taskFinished;
+            Assert.True((await Repository(scope).SaveChangesAsync(CancellationToken.None)).IsSuccess);
+        }
+
+        await using var check = host.NewScope();
+        var reloaded = await LoadAsync(check, job.Id);
+        Assert.Equal(jobStarted, reloaded.StartedAt);
+        Assert.Equal(jobFinished, reloaded.FinishedAt);
+        Assert.Equal(TimeSpan.Zero, reloaded.StartedAt!.Value.Offset);
+        Assert.Equal(TimeSpan.Zero, reloaded.FinishedAt!.Value.Offset);
+        Assert.Equal(taskStarted, reloaded.Tasks[0].StartedAt);
+        Assert.Equal(taskFinished, reloaded.Tasks[0].FinishedAt);
     }
 }

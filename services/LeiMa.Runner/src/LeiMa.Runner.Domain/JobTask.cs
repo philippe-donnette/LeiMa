@@ -59,4 +59,22 @@ public sealed class JobTask
 
     /// <summary>Gets the message of the failure, if the task failed.</summary>
     public string? ErrorMessage { get; private set; }
+
+    /// <summary>
+    /// Gets the time the current run of the task started, in UTC, or <c>null</c> if it has not started.
+    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// </summary>
+    public DateTimeOffset? StartedAt { get; private set; }
+
+    /// <summary>
+    /// Gets the time the current run of the task reached <c>Succeeded</c>, <c>Failed</c> or <c>Cancelled</c>, in UTC, or <c>null</c> otherwise.
+    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// </summary>
+    public DateTimeOffset? FinishedAt { get; private set; }
+
+    /// <summary>Gets the time the task was first saved, in UTC. It is <c>default</c> until then: the persistence layer fills it when the task is saved.</summary>
+    public DateTimeOffset CreatedAt { get; private set; }
+
+    /// <summary>Gets the time the task was last saved, in UTC. It is <c>default</c> until the first save: the persistence layer fills it on every save.</summary>
+    public DateTimeOffset UpdatedAt { get; private set; }
 }
