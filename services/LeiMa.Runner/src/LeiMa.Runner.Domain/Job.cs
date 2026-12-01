@@ -45,6 +45,24 @@ public sealed class Job
     /// <summary>Gets the time the job was soft deleted, or <c>null</c> if it was not.</summary>
     public DateTimeOffset? DeletedAt { get; private set; }
 
+    /// <summary>Gets the time the job was first saved, in UTC. It is <c>default</c> until then: the persistence layer fills it when the job is saved.</summary>
+    public DateTimeOffset CreatedAt { get; private set; }
+
+    /// <summary>Gets the time the job was last saved, in UTC. It is <c>default</c> until the first save: the persistence layer fills it on every save.</summary>
+    public DateTimeOffset UpdatedAt { get; private set; }
+
+    /// <summary>
+    /// Gets the time the current run of the job started, in UTC, or <c>null</c> if it has not started.
+    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// </summary>
+    public DateTimeOffset? StartedAt { get; private set; }
+
+    /// <summary>
+    /// Gets the time the current run of the job reached <c>Succeeded</c>, <c>Failed</c> or <c>Cancelled</c>, in UTC, or <c>null</c> otherwise.
+    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// </summary>
+    public DateTimeOffset? FinishedAt { get; private set; }
+
     /// <summary>Gets the tasks of the job, in the order they run.</summary>
     public IReadOnlyList<JobTask> Tasks => _tasks;
 

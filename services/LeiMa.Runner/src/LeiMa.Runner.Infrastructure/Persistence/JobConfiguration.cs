@@ -26,6 +26,10 @@ internal sealed class JobConfiguration : IEntityTypeConfiguration<Job>
         builder.UseXminConcurrencyToken();
         builder.HasAuditTimestamps();
 
+        // The list shows the newest jobs first, with or without a status filter.
+        builder.HasIndex(job => new { job.CreatedAt, job.Id }).IsDescending(true, true);
+        builder.HasIndex(job => new { job.Status, job.CreatedAt }).IsDescending(false, true);
+
         builder.HasMany(job => job.Tasks)
             .WithOne()
             .HasForeignKey(JobTaskConfiguration.JobIdColumn)
