@@ -1,6 +1,7 @@
 using LeiMa.Common;
 using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Application.ReadStore;
+using LeiMa.Runner.Domain;
 
 namespace LeiMa.Runner.UnitTests;
 
@@ -39,6 +40,9 @@ public class ListJobsTests
         Assert.False(query.IncludeDeleted);
         Assert.Null(query.Name);
         Assert.Null(query.Description);
+        Assert.Empty(query.Statuses);
+        Assert.Null(query.TaskType);
+        Assert.Null(query.TaskStatus);
     }
 
     [Fact]
@@ -126,10 +130,59 @@ public class ListJobsTests
     [Fact]
     public async Task Execute_TextFilters_AreTrimmedAndBlankMeansNone()
     {
-        var query = await QueryOfAsync(new ListJobsRequest(Name: "  sync ", Description: "   "));
+        var query = await QueryOfAsync(new ListJobsRequest(Name: "  sync ", Description: "   ", TaskType: " provider.list "));
 
         Assert.Equal("sync", query.Name);
         Assert.Null(query.Description);
+        Assert.Equal("provider.list", query.TaskType);
+    }
+
+    [Fact]
+    public async Task Execute_Statuses_AreMatchedIgnoringCaseWithoutDuplicates()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(Status: ["queued", "RUNNING", " Queued "]));
+
+        Assert.Equal([JobStatus.Queued, JobStatus.Running], query.Statuses);
+    }
+
+    [Theory]
+    [InlineData("done")]
+    [InlineData("1")]
+    [InlineData("")]
+    public async Task Execute_UnknownStatus_IsRefusedListingTheValidOnes(string status)
+    {
+        var result = await ListAsync(new ListJobsRequest(Status: ["Queued", status]));
+
+        Assert.True(result.IsFailure);
+        Assert.Equal("query.status_invalid", result.Error.Code);
+        foreach (var valid in Enum.GetNames<JobStatus>())
+        {
+            Assert.Contains(valid, result.Error.Message);
+        }
+
+        Assert.Equal(0, _store.Calls);
+    }
+
+    [Fact]
+    public async Task Execute_TaskStatus_IsMatchedIgnoringCase()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(TaskStatus: "failed"));
+
+        Assert.Equal(JobTaskStatus.Failed, query.TaskStatus);
+    }
+
+    [Fact]
+    public async Task Execute_UnknownTaskStatus_IsRefusedListingTheValidOnes()
+    {
+        var result = await ListAsync(new ListJobsRequest(TaskStatus: "Stopped"));
+
+        Assert.Equal("query.task_status_invalid", result.Error.Code);
+        foreach (var valid in Enum.GetNames<JobTaskStatus>())
+        {
+            Assert.Contains(valid, result.Error.Message);
+        }
+
+        Assert.Equal(0, _store.Calls);
     }
 
     [Fact]

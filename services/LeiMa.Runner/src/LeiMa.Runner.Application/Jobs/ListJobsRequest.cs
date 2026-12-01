@@ -9,4 +9,15 @@ namespace LeiMa.Runner.Application.Jobs;
 /// <param name="IncludeDeleted"><c>true</c> to list soft-deleted jobs too; default <c>false</c>.</param>
 /// <param name="Name">Text the job name must contain, case-insensitive.</param>
 /// <param name="Description">Text the job description must contain, case-insensitive.</param>
-public sealed record ListJobsRequest(string? Page = null, string? PageSize = null, string? IncludeDeleted = null, string? Name = null, string? Description = null);
+/// <param name="Status">Job statuses to keep (a job needs one of them); repeat the parameter for several.</param>
+/// <param name="TaskType">A task type at least one task of the job must have.</param>
+/// <param name="TaskStatus">A status at least one task of the job must have.</param>
+public sealed record ListJobsRequest(
+    string? Page = null,
+    string? PageSize = null,
+    string? IncludeDeleted = null,
+    string? Name = null,
+    string? Description = null,
+    IReadOnlyList<string>? Status = null,
+    string? TaskType = null,
+    string? TaskStatus = null);
