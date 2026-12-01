@@ -1,6 +1,6 @@
 # 0005. Apply Runner database migrations with a separate migrator project
 
-- Status: accepted
+- Status: accepted; its claim that EF Core's lock protects concurrent starts is corrected by [0006](0006-runner-migration-lock.md)
 - Date: 2026-11-19
 - Deciders: project maintainers
 - Related: issues #33, #41, #73, [0003](0003-runner-service-architecture.md)

@@ -1,6 +1,6 @@
 # 0006. Serialise Runner migrations with a PostgreSQL advisory lock
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-01
 - Deciders: project maintainers
 - Related: issues #33, #115, #116, [0005](0005-runner-migrator-project.md)
