@@ -114,7 +114,11 @@ The next run creates and trusts the certificate again.
 **What to do:** nothing, as long as the migrator ends with exit code 0 and the Api starts. If it does not, read the first error that is *not* about `__EFMigrationsHistory`.
 
 ### Can two migrators run at the same time?
-Yes. EF Core 9 and later take a lock in the database before applying migrations, so concurrent runs wait for each other and each migration is applied once. This is checked against PostgreSQL with Npgsql by `MigrationTests` (three migrations at once leave one history row per migration). It matters when several instances of the Api or the migrator start together in another environment.
+Yes, since the fix for #115. `RunnerDatabase.MigrateAsync` holds a PostgreSQL advisory lock for the whole run and reads the pending migrations only after taking it, so a second migrator waits and then finds nothing to do (ADR 0006). `MigrationTests` checks that a run waits while another session holds the lock and continues when it is released, and that three runs at once apply each migration once.
+
+**Why EF Core's own lock is not enough:** it is taken per migration, after the pending list was read. With two or more pending migrations, a second migrator could plan a migration that the first finished meanwhile and fail with `relation ... already exists` (the loser rolls back, so the database stays correct, but the run exits with an error). Our earlier claim that EF's lock covers the whole run was only checked with one migration.
+
+**Connect directly, not through a pooler:** the lock is a session-level lock, so the migrator must use a direct connection. On Azure Database for PostgreSQL Flexible Server that is port 5432, never the built-in PgBouncer on port 6432 (transaction mode by default), which can move the lock to another server connection. If the Api connects through a pooler, give the migrator its own connection string.
 
 ### `dotnet ef` fails with "The connection string 'runner' is not configured"
 **Cause:** the tool builds the startup project (`LeiMa.Runner.Migrator`) to find the `DbContext`, and the Runner reads its connection string `runner` from configuration, which is not set when you run the tool by hand. The AppHost normally provides it.

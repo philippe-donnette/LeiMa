@@ -1,4 +1,5 @@
 using LeiMa.Common.Testing;
+using LeiMa.Runner.Infrastructure;
 using LeiMa.Runner.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,6 +29,33 @@ public class MigrationTests(PostgreSqlFixture postgres)
 
         Assert.NotEmpty(known);
         Assert.Equal(known.Order(StringComparer.Ordinal), recorded.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Waits until PostgreSQL itself reports a session blocked on an advisory lock of this database (a row in
+    /// <c>pg_locks</c> that is not granted), so the test knows the migration waits for the lock and is not just slow.
+    /// </summary>
+    private static async Task WaitUntilASessionWaitsForTheLockAsync(PostgresTestHost host, Task migration)
+    {
+        const string waitingForALock = """
+            SELECT count(*) FROM pg_locks
+            WHERE locktype = 'advisory' AND NOT granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            """;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (!timeout.IsCancellationRequested)
+        {
+            Assert.False(migration.IsCompleted, "The migration finished although another session holds the lock.");
+            if (await host.QueryAsync(waitingForALock) is ["1"])
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50));
+        }
+
+        Assert.Fail("No session was waiting for the migration lock after 30 seconds.");
     }
 
     [RequiresDockerFact]
@@ -68,6 +96,48 @@ public class MigrationTests(PostgreSqlFixture postgres)
         await Task.WhenAll(host.MigrateAsync(), host.MigrateAsync(), host.MigrateAsync());
 
         await AssertEveryMigrationRecordedOnceAsync(host);
+    }
+
+    [RequiresDockerFact]
+    public async Task Migrate_WhileAnotherSessionHoldsTheLock_WaitsAndAppliesAfterItIsReleased()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres, migrate: false);
+        await using var holder = new NpgsqlConnection(host.ConnectionString);
+        await holder.OpenAsync();
+        await using (var acquire = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", holder))
+        {
+            acquire.Parameters.AddWithValue("key", RunnerDatabase.MigrationLockKey);
+            await acquire.ExecuteNonQueryAsync();
+        }
+
+        var migration = host.MigrateAsync();
+        await WaitUntilASessionWaitsForTheLockAsync(host, migration);
+
+        Assert.False(migration.IsCompleted, "The migration should wait while another session holds the lock.");
+        Assert.Empty(await host.QueryAsync("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"));
+
+        await using (var release = new NpgsqlCommand("SELECT pg_advisory_unlock(@key)", holder))
+        {
+            release.Parameters.AddWithValue("key", RunnerDatabase.MigrationLockKey);
+            await release.ExecuteNonQueryAsync();
+        }
+
+        await migration.WaitAsync(TimeSpan.FromSeconds(60));
+        await AssertEveryMigrationRecordedOnceAsync(host);
+    }
+
+    [RequiresDockerFact]
+    public async Task Migrate_AfterTheRun_LeavesTheLockFree()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres, migrate: false);
+        await host.MigrateAsync();
+
+        await using var other = new NpgsqlConnection(host.ConnectionString);
+        await other.OpenAsync();
+        await using var tryLock = new NpgsqlCommand("SELECT pg_try_advisory_lock(@key)", other);
+        tryLock.Parameters.AddWithValue("key", RunnerDatabase.MigrationLockKey);
+
+        Assert.True((bool)(await tryLock.ExecuteScalarAsync())!, "The lock should be free once the run has finished.");
     }
 
     [RequiresDockerFact]
