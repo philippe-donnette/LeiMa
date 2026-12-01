@@ -54,6 +54,28 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task Post_ValidJob_ReturnsTheTimesOfTheJobAndItsTasks()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var response = await api.Client.PostAsync("/jobs", Body(ValidJob()));
+
+        var job = await ReadAsync(response);
+        Assert.Equal(api.Now, job.GetProperty("createdAt").GetDateTimeOffset());
+        Assert.Equal(api.Now, job.GetProperty("updatedAt").GetDateTimeOffset());
+        foreach (var name in new[] { "startedAt", "finishedAt", "deletedAt" })
+        {
+            Assert.Equal(JsonValueKind.Null, job.GetProperty(name).ValueKind);
+        }
+
+        foreach (var task in job.GetProperty("tasks").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, task.GetProperty("startedAt").ValueKind);
+            Assert.Equal(JsonValueKind.Null, task.GetProperty("finishedAt").ValueKind);
+        }
+    }
+
+    [RequiresDockerFact]
     public async Task Post_ValidJob_IsStoredQueued()
     {
         await using var api = await RunnerApiHost.CreateAsync(postgres);
