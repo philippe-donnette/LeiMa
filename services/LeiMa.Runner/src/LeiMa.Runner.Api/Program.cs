@@ -13,6 +13,7 @@ builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<R
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToJobListLimits());
 builder.Services.AddScoped<CreateJob>();
 builder.Services.AddScoped<GetJob>();
+builder.Services.AddScoped<ListJobs>();
 
 var app = builder.Build();
 
