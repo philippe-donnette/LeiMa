@@ -16,6 +16,8 @@ namespace LeiMa.Runner.Application.Jobs;
 /// <param name="CreatedTo">Creation time until (exclusive), ISO 8601.</param>
 /// <param name="UpdatedFrom">Time of the last update from (inclusive), ISO 8601.</param>
 /// <param name="UpdatedTo">Time of the last update until (exclusive), ISO 8601.</param>
+/// <param name="StartedFrom">Start time from (inclusive), ISO 8601.</param>
+/// <param name="StartedTo">Start time until (exclusive), ISO 8601.</param>
 public sealed record ListJobsRequest(
     string? Page = null,
     string? PageSize = null,
@@ -28,4 +30,6 @@ public sealed record ListJobsRequest(
     string? CreatedFrom = null,
     string? CreatedTo = null,
     string? UpdatedFrom = null,
-    string? UpdatedTo = null);
+    string? UpdatedTo = null,
+    string? StartedFrom = null,
+    string? StartedTo = null);

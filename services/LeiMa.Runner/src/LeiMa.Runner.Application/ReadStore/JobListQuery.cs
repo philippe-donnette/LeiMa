@@ -22,6 +22,7 @@ public readonly record struct DateRange(DateTimeOffset? From, DateTimeOffset? To
 /// <param name="TaskStatus">A status at least one task of the job must have, or <see langword="null"/>.</param>
 /// <param name="Created">The range the creation time must be in.</param>
 /// <param name="Updated">The range the time of the last update must be in.</param>
+/// <param name="Started">The range the start time must be in; a job that has not started never matches.</param>
 public sealed record JobListQuery(
     int Page,
     int PageSize,
@@ -32,4 +33,5 @@ public sealed record JobListQuery(
     string? TaskType,
     JobTaskStatus? TaskStatus,
     DateRange Created,
-    DateRange Updated);
+    DateRange Updated,
+    DateRange Started);
