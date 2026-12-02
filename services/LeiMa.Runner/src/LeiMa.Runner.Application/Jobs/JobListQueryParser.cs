@@ -104,10 +104,16 @@ internal static class JobListQueryParser
             return finished.Error;
         }
 
+        var deleted = ParseRange(request.DeletedFrom, request.DeletedTo, "deleted");
+        if (deleted.IsFailure)
+        {
+            return deleted.Error;
+        }
+
         return new JobListQuery(
             page.Value,
             pageSize.Value,
-            includeDeleted.Value,
+            includeDeleted.Value || !deleted.Value.IsEmpty,
             Clean(request.Name),
             Clean(request.Description),
             statuses.Value,
@@ -116,7 +122,8 @@ internal static class JobListQueryParser
             created.Value,
             updated.Value,
             started.Value,
-            finished.Value);
+            finished.Value,
+            deleted.Value);
     }
 
     /// <summary>Trims a text filter; blank means no filter.</summary>

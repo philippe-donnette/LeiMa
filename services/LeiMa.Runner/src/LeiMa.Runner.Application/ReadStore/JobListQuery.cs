@@ -24,6 +24,7 @@ public readonly record struct DateRange(DateTimeOffset? From, DateTimeOffset? To
 /// <param name="Updated">The range the time of the last update must be in.</param>
 /// <param name="Started">The range the start time must be in; a job that has not started never matches.</param>
 /// <param name="Finished">The range the finish time must be in; a job that has not finished never matches.</param>
+/// <param name="Deleted">The range the deletion time must be in; a bound selects deleted jobs only.</param>
 public sealed record JobListQuery(
     int Page,
     int PageSize,
@@ -36,4 +37,5 @@ public sealed record JobListQuery(
     DateRange Created,
     DateRange Updated,
     DateRange Started,
-    DateRange Finished);
+    DateRange Finished,
+    DateRange Deleted);

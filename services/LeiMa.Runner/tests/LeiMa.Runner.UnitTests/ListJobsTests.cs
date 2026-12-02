@@ -47,6 +47,7 @@ public class ListJobsTests
         Assert.True(query.Updated.IsEmpty);
         Assert.True(query.Started.IsEmpty);
         Assert.True(query.Finished.IsEmpty);
+        Assert.True(query.Deleted.IsEmpty);
     }
 
     [Fact]
@@ -315,6 +316,45 @@ public class ListJobsTests
 
         Assert.Equal("query.date_range_invalid", result.Error.Code);
         Assert.Contains("finishedFrom must be before finishedTo", result.Error.Message);
+    }
+
+    [Fact]
+    public async Task Execute_DeletedRange_ReachesItsOwnFilter()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(DeletedFrom: "2026-05-01", DeletedTo: "2026-05-02"));
+
+        Assert.Equal(
+            new DateRange(new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 5, 2, 0, 0, 0, TimeSpan.Zero)),
+            query.Deleted);
+        Assert.True(query.Finished.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Execute_DeletedRangeWhoseStartIsNotBeforeItsEnd_IsRefusedNamingIt()
+    {
+        var result = await ListAsync(new ListJobsRequest(DeletedFrom: "2026-05-02", DeletedTo: "2026-05-01"));
+
+        Assert.Equal("query.date_range_invalid", result.Error.Code);
+        Assert.Contains("deletedFrom must be before deletedTo", result.Error.Message);
+    }
+
+    [Theory]
+    [InlineData("2026-12-01", null)]
+    [InlineData(null, "2026-12-01")]
+    public async Task Execute_ADeletedBound_SelectsDeletedJobsEvenWithoutIncludeDeleted(string? from, string? to)
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(IncludeDeleted: "false", DeletedFrom: from, DeletedTo: to));
+
+        Assert.True(query.IncludeDeleted);
+        Assert.False(query.Deleted.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Execute_NoDeletedBound_KeepsDeletedJobsOut()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(CreatedFrom: "2026-12-01"));
+
+        Assert.False(query.IncludeDeleted);
     }
 
     [Fact]

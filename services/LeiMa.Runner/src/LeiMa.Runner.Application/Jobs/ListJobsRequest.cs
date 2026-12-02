@@ -20,6 +20,8 @@ namespace LeiMa.Runner.Application.Jobs;
 /// <param name="StartedTo">Start time until (exclusive), ISO 8601.</param>
 /// <param name="FinishedFrom">Finish time from (inclusive), ISO 8601.</param>
 /// <param name="FinishedTo">Finish time until (exclusive), ISO 8601.</param>
+/// <param name="DeletedFrom">Deletion time from (inclusive), ISO 8601; selects deleted jobs.</param>
+/// <param name="DeletedTo">Deletion time until (exclusive), ISO 8601; selects deleted jobs.</param>
 public sealed record ListJobsRequest(
     string? Page = null,
     string? PageSize = null,
@@ -36,4 +38,6 @@ public sealed record ListJobsRequest(
     string? StartedFrom = null,
     string? StartedTo = null,
     string? FinishedFrom = null,
-    string? FinishedTo = null);
+    string? FinishedTo = null,
+    string? DeletedFrom = null,
+    string? DeletedTo = null);
