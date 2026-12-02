@@ -168,6 +168,83 @@ public class JobReadStoreTests(PostgreSqlFixture postgres)
         Assert.Equal(new DateTimeOffset(2026, 11, 21, 9, 30, 0, TimeSpan.Zero), all.Items[1].DeletedAt);
     }
 
+    private static Job NamedJob(string name, string? description = null) =>
+        Job.Create(name, description, [new TaskDefinition("a", TestJobs.Json("{}"))]).Value;
+
+    private static async Task SaveAllAsync(PostgresTestHost host, params Job[] jobs)
+    {
+        foreach (var job in jobs)
+        {
+            await SaveNewAsync(host, job);
+            host.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+    }
+
+    private static IEnumerable<string> Names(PagedResult<JobSummary> page) => page.Items.Select(j => j.Name).Order();
+
+    [RequiresDockerFact]
+    public async Task List_NameFilter_FindsTextInsideTheNameIgnoringCase()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(host, NamedJob("Nightly sync"), NamedJob("Weekly report"), NamedJob("NIGHTLY cleanup"), NamedJob("Re-nightlyzed"));
+
+        var page = await ListAsync(host, Query() with { Name = "nightly" });
+
+        Assert.Equal(["NIGHTLY cleanup", "Nightly sync", "Re-nightlyzed"], Names(page));
+        Assert.Equal(3, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DescriptionFilter_FindsTextInsideTheDescriptionAndSkipsJobsWithoutOne()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(host, NamedJob("a", "Copies CUSTOMERS to billing"), NamedJob("b", "Sends invoices"), NamedJob("c"));
+
+        var page = await ListAsync(host, Query() with { Description = "customers" });
+
+        Assert.Equal(["a"], Names(page));
+        Assert.Equal(1, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_NameAndDescriptionFilters_MustBothMatch()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(
+            host,
+            NamedJob("Sync A", "billing"),
+            NamedJob("Sync B", "shipping"),
+            NamedJob("Report", "billing"));
+
+        var page = await ListAsync(host, Query() with { Name = "sync", Description = "billing" });
+
+        Assert.Equal(["Sync A"], Names(page));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TextFilter_TreatsWildcardCharactersAsOrdinaryText()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(host, NamedJob("100% done"), NamedJob("100 items"), NamedJob("a_b"), NamedJob("axb"), NamedJob(@"back\slash"), NamedJob("backslash"));
+
+        Assert.Equal(["100% done"], Names(await ListAsync(host, Query() with { Name = "%" })));
+        Assert.Equal(["a_b"], Names(await ListAsync(host, Query() with { Name = "_" })));
+        Assert.Equal([@"back\slash"], Names(await ListAsync(host, Query() with { Name = @"\" })));
+        Assert.Equal(["a_b"], Names(await ListAsync(host, Query() with { Name = "a_b" })));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TextFilter_CountsAndPagesOnlyTheMatches()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(host, NamedJob("sync 1"), NamedJob("other"), NamedJob("sync 2"), NamedJob("sync 3"));
+
+        var page = await ListAsync(host, Query(2, 2) with { Name = "sync" });
+
+        Assert.Equal(["sync 1"], page.Items.Select(j => j.Name));
+        Assert.Equal(3, page.TotalCount);
+    }
+
     [RequiresDockerFact]
     public async Task List_ReadsWithoutTrackingAnything()
     {

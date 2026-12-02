@@ -10,12 +10,23 @@ namespace LeiMa.Runner.Infrastructure.Persistence;
 /// </summary>
 internal sealed class JobReadStore : IJobReadStore
 {
+    /// <summary>The escape character of the <c>ILIKE</c> patterns, so that <c>%</c>, <c>_</c> and the escape itself match literally.</summary>
+    private const string LikeEscape = "\\";
+
     /// <summary>The model of the current scope.</summary>
     private readonly RunnerDbContext _db;
 
     /// <summary>Initializes a new instance of the <see cref="JobReadStore"/> class.</summary>
     /// <param name="db">The database context of the current scope.</param>
     public JobReadStore(RunnerDbContext db) => _db = db;
+
+    /// <summary>Builds an <c>ILIKE</c> pattern that matches text containing the given text, with every wildcard in it escaped.</summary>
+    /// <param name="text">The text to find; <c>%</c> and <c>_</c> in it are ordinary characters.</param>
+    /// <returns>The pattern.</returns>
+    private static string ContainsPattern(string text) =>
+        "%" + text.Replace(LikeEscape, LikeEscape + LikeEscape, StringComparison.Ordinal)
+            .Replace("%", LikeEscape + "%", StringComparison.Ordinal)
+            .Replace("_", LikeEscape + "_", StringComparison.Ordinal) + "%";
 
     /// <inheritdoc />
     public async Task<JobDetails?> GetAsync(Guid id, CancellationToken cancellationToken)
@@ -82,6 +93,18 @@ internal sealed class JobReadStore : IJobReadStore
         if (!query.IncludeDeleted)
         {
             jobs = jobs.Where(job => job.DeletedAt == null);
+        }
+
+        if (query.Name is not null)
+        {
+            var pattern = ContainsPattern(query.Name);
+            jobs = jobs.Where(job => EF.Functions.ILike(job.Name, pattern, LikeEscape));
+        }
+
+        if (query.Description is not null)
+        {
+            var pattern = ContainsPattern(query.Description);
+            jobs = jobs.Where(job => EF.Functions.ILike(job.Description!, pattern, LikeEscape));
         }
 
         var total = await jobs.LongCountAsync(cancellationToken);
