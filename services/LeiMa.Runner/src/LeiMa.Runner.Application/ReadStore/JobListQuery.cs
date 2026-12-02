@@ -2,6 +2,15 @@ using LeiMa.Runner.Domain;
 
 namespace LeiMa.Runner.Application.ReadStore;
 
+/// <summary>A range of times for a filter: <see cref="From"/> is included, <see cref="To"/> is not, and a missing end is open.</summary>
+/// <param name="From">The start of the range (inclusive), or <see langword="null"/> for no lower bound.</param>
+/// <param name="To">The end of the range (exclusive), or <see langword="null"/> for no upper bound.</param>
+public readonly record struct DateRange(DateTimeOffset? From, DateTimeOffset? To)
+{
+    /// <summary>Gets a value indicating whether the range has no bound at all, so it filters nothing.</summary>
+    public bool IsEmpty => From is null && To is null;
+}
+
 /// <summary>A validated request to list jobs, newest first. Every filter that is set must match (AND).</summary>
 /// <param name="Page">The 1-based page number.</param>
 /// <param name="PageSize">The number of jobs a page holds at most.</param>
@@ -11,6 +20,7 @@ namespace LeiMa.Runner.Application.ReadStore;
 /// <param name="Statuses">The job statuses to keep; empty keeps every status.</param>
 /// <param name="TaskType">A task type at least one task of the job must have, or <see langword="null"/>.</param>
 /// <param name="TaskStatus">A status at least one task of the job must have, or <see langword="null"/>.</param>
+/// <param name="Created">The range the creation time must be in.</param>
 public sealed record JobListQuery(
     int Page,
     int PageSize,
@@ -19,4 +29,5 @@ public sealed record JobListQuery(
     string? Description,
     IReadOnlyList<JobStatus> Statuses,
     string? TaskType,
-    JobTaskStatus? TaskStatus);
+    JobTaskStatus? TaskStatus,
+    DateRange Created);

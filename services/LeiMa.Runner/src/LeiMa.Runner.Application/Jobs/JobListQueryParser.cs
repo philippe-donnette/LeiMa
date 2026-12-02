@@ -23,8 +23,20 @@ internal static class JobListQueryParser
     /// <summary>The error code for a task status that does not exist.</summary>
     public const string TaskStatusInvalidCode = "query.task_status_invalid";
 
+    /// <summary>The error code for a date that is not ISO 8601.</summary>
+    public const string DateInvalidCode = "query.date_invalid";
+
+    /// <summary>The error code for a range whose start is not before its end.</summary>
+    public const string DateRangeInvalidCode = "query.date_range_invalid";
+
     /// <summary>The longest piece of the client's value quoted back in an error message.</summary>
     private const int QuoteLength = 40;
+
+    /// <summary>The accepted ISO 8601 forms: a date, or a date and time with <c>Z</c> or an offset (a time without either is read as UTC).</summary>
+    private static readonly string[] DateFormats =
+    [
+        "yyyy-MM-dd", "yyyy-MM-ddTHH:mmK", "yyyy-MM-ddTHH:mm:ssK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK",
+    ];
 
     /// <summary>Converts the request, applying the defaults and the limits.</summary>
     /// <param name="request">What the client sent.</param>
@@ -68,6 +80,12 @@ internal static class JobListQueryParser
             return taskStatus.Error;
         }
 
+        var created = ParseRange(request.CreatedFrom, request.CreatedTo, "created");
+        if (created.IsFailure)
+        {
+            return created.Error;
+        }
+
         return new JobListQuery(
             page.Value,
             pageSize.Value,
@@ -76,7 +94,8 @@ internal static class JobListQueryParser
             Clean(request.Description),
             statuses.Value,
             Clean(request.TaskType),
-            taskStatus.Value);
+            taskStatus.Value,
+            created.Value);
     }
 
     /// <summary>Trims a text filter; blank means no filter.</summary>
@@ -181,5 +200,52 @@ internal static class JobListQueryParser
     {
         var name = Enum.GetNames<TEnum>().FirstOrDefault(candidate => string.Equals(candidate, text.Trim(), StringComparison.OrdinalIgnoreCase));
         return name is null ? null : Enum.Parse<TEnum>(name);
+    }
+
+    /// <summary>Parses a pair of time bounds.</summary>
+    /// <param name="from">The lower bound (inclusive) as sent.</param>
+    /// <param name="to">The upper bound (exclusive) as sent.</param>
+    /// <param name="name">The name of the time, such as <c>created</c>, for the messages.</param>
+    /// <returns>The range, or a validation error.</returns>
+    private static Result<DateRange> ParseRange(string? from, string? to, string name)
+    {
+        var lower = ParseDate(from, name + "From");
+        if (lower.IsFailure)
+        {
+            return lower.Error;
+        }
+
+        var upper = ParseDate(to, name + "To");
+        if (upper.IsFailure)
+        {
+            return upper.Error;
+        }
+
+        return lower.Value is { } start && upper.Value is { } end && start >= end
+            ? Error.Validation(DateRangeInvalidCode, $"{name}From must be before {name}To.")
+            : new DateRange(lower.Value, upper.Value);
+    }
+
+    /// <summary>Parses one ISO 8601 time into UTC.</summary>
+    /// <param name="text">What the client sent; missing or blank means no bound.</param>
+    /// <param name="name">The parameter name for the message.</param>
+    /// <returns>The time, <see langword="null"/> for no bound, or a validation error.</returns>
+    private static Result<DateTimeOffset?> ParseDate(string? text, string name)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return Result.Success<DateTimeOffset?>(null);
+        }
+
+        return DateTimeOffset.TryParseExact(
+            text.Trim(),
+            DateFormats,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var value)
+            ? Result.Success<DateTimeOffset?>(value)
+            : Error.Validation(
+                DateInvalidCode,
+                $"{name} must be an ISO 8601 date or date and time, such as 2026-12-01 or 2026-12-01T10:30:00Z; got {Quote(text)}.");
     }
 }

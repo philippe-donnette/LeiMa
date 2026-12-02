@@ -12,6 +12,8 @@ namespace LeiMa.Runner.Application.Jobs;
 /// <param name="Status">Job statuses to keep (a job needs one of them); repeat the parameter for several.</param>
 /// <param name="TaskType">A task type at least one task of the job must have.</param>
 /// <param name="TaskStatus">A status at least one task of the job must have.</param>
+/// <param name="CreatedFrom">Creation time from (inclusive), ISO 8601.</param>
+/// <param name="CreatedTo">Creation time until (exclusive), ISO 8601.</param>
 public sealed record ListJobsRequest(
     string? Page = null,
     string? PageSize = null,
@@ -20,4 +22,6 @@ public sealed record ListJobsRequest(
     string? Description = null,
     IReadOnlyList<string>? Status = null,
     string? TaskType = null,
-    string? TaskStatus = null);
+    string? TaskStatus = null,
+    string? CreatedFrom = null,
+    string? CreatedTo = null);

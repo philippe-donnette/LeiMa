@@ -43,6 +43,7 @@ public class ListJobsTests
         Assert.Empty(query.Statuses);
         Assert.Null(query.TaskType);
         Assert.Null(query.TaskStatus);
+        Assert.True(query.Created.IsEmpty);
     }
 
     [Fact]
@@ -182,6 +183,73 @@ public class ListJobsTests
             Assert.Contains(valid, result.Error.Message);
         }
 
+        Assert.Equal(0, _store.Calls);
+    }
+
+    [Theory]
+    [InlineData("2026-12-01", "2026-12-01T00:00:00+00:00")]
+    [InlineData("2026-12-01T10:30:00Z", "2026-12-01T10:30:00+00:00")]
+    [InlineData("2026-12-01T10:30:00+02:00", "2026-12-01T08:30:00+00:00")]
+    [InlineData("2026-12-01T10:30:00", "2026-12-01T10:30:00+00:00")]
+    [InlineData("2026-12-01T10:30Z", "2026-12-01T10:30:00+00:00")]
+    [InlineData("2026-12-01T10:30:00.123Z", "2026-12-01T10:30:00.123+00:00")]
+    public async Task Execute_Dates_AreReadAsIsoAndConvertedToUtc(string text, string expected)
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(CreatedFrom: text));
+
+        Assert.Equal(DateTimeOffset.Parse(expected), query.Created.From);
+        Assert.Equal(TimeSpan.Zero, query.Created.From!.Value.Offset);
+        Assert.Null(query.Created.To);
+    }
+
+    [Fact]
+    public async Task Execute_OnlyAnEnd_LeavesTheStartOpen()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(CreatedTo: "2026-12-01T10:30:00+02:00"));
+
+        Assert.Null(query.Created.From);
+        Assert.Equal(new DateTimeOffset(2026, 12, 1, 8, 30, 0, TimeSpan.Zero), query.Created.To);
+        Assert.False(query.Created.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("12/01/2026")]
+    [InlineData("tomorrow")]
+    [InlineData("2026-13-01")]
+    [InlineData("2026-12-01 10:30")]
+    [InlineData("20261201")]
+    [InlineData("1")]
+    public async Task Execute_BadDate_IsRefusedNamingTheParameter(string text)
+    {
+        var result = await ListAsync(new ListJobsRequest(CreatedTo: text));
+
+        Assert.True(result.IsFailure);
+        Assert.Equal("query.date_invalid", result.Error.Code);
+        Assert.Contains("createdTo", result.Error.Message);
+        Assert.Equal(0, _store.Calls);
+    }
+
+    [Fact]
+    public async Task Execute_CreatedRange_ReachesTheQuery()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(CreatedFrom: "2026-01-01", CreatedTo: "2026-01-02"));
+
+        Assert.Equal(
+            new DateRange(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero)),
+            query.Created);
+    }
+
+    [Theory]
+    [InlineData("2026-12-02", "2026-12-01")]
+    [InlineData("2026-12-01", "2026-12-01")]
+    [InlineData("2026-12-01T10:00:00+02:00", "2026-12-01T07:00:00Z")]
+    public async Task Execute_RangeWhoseStartIsNotBeforeItsEnd_IsRefused(string from, string to)
+    {
+        var result = await ListAsync(new ListJobsRequest(CreatedFrom: from, CreatedTo: to));
+
+        Assert.True(result.IsFailure);
+        Assert.Equal("query.date_range_invalid", result.Error.Code);
+        Assert.Contains("createdFrom must be before createdTo", result.Error.Message);
         Assert.Equal(0, _store.Calls);
     }
 
