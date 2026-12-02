@@ -1,5 +1,6 @@
 using LeiMa.Common.EntityFrameworkCore;
 using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Application.ReadStore;
 using LeiMa.Runner.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -32,6 +33,7 @@ public static class DependencyInjection
             options.UseLeiMaNpgsql(provider, connectionString);
         });
         services.AddScoped<IJobRepository, JobRepository>();
+        services.AddScoped<IJobReadStore, JobReadStore>();
 
         return services;
     }

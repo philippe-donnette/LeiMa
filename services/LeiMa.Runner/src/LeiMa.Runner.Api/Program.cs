@@ -12,6 +12,8 @@ builder.Services.AddValidatedOptions<RunnerLimitsOptions>(builder.Configuration,
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToLimits());
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToJobListLimits());
 builder.Services.AddScoped<CreateJob>();
+builder.Services.AddScoped<GetJob>();
+builder.Services.AddScoped<ListJobs>();
 
 var app = builder.Build();
 

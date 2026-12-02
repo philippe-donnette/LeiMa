@@ -1,0 +1,287 @@
+using System.Text.Json;
+using LeiMa.Common.Testing;
+using LeiMa.Runner.Application.Jobs;
+using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Application.ReadStore;
+using LeiMa.Runner.Domain;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace LeiMa.Runner.IntegrationTests;
+
+/// <summary>Reads jobs through <see cref="IJobReadStore"/> against a real PostgreSQL database.</summary>
+[Collection(PostgresCollection.Name)]
+public class JobReadStoreTests(PostgreSqlFixture postgres)
+{
+    private static async Task SaveNewAsync(PostgresTestHost host, Job job)
+    {
+        await using var scope = host.NewScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IJobRepository>();
+        repository.Add(job);
+        var saved = await repository.SaveChangesAsync(CancellationToken.None);
+        Assert.True(saved.IsSuccess, "The new job should have been saved.");
+    }
+
+    private static JobListQuery Query(int page = 1, int pageSize = 20, bool includeDeleted = false) => new(
+        page,
+        pageSize,
+        includeDeleted,
+        null,
+        null,
+        [],
+        null,
+        null,
+        default,
+        default,
+        default,
+        default,
+        default);
+
+    /// <summary>Saves jobs one minute apart on the fake clock, so each has its own creation time.</summary>
+    private static async Task<List<Job>> SaveJobsAsync(PostgresTestHost host, int count)
+    {
+        var jobs = new List<Job>();
+        for (var i = 0; i < count; i++)
+        {
+            var job = TestJobs.WithTasks(Enumerable.Range(0, i + 1).Select(n => $"task{n}").ToArray());
+            await SaveNewAsync(host, job);
+            jobs.Add(job);
+            host.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        return jobs;
+    }
+
+    private static async Task<PagedResult<JobSummary>> ListAsync(PostgresTestHost host, JobListQuery query)
+    {
+        await using var scope = host.NewScope();
+        return await scope.ServiceProvider.GetRequiredService<IJobReadStore>().ListAsync(query, CancellationToken.None);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_Jobs_AreReturnedNewestFirstWithTheirDataAndTaskCount()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var jobs = await SaveJobsAsync(host, 3);
+
+        var page = await ListAsync(host, Query());
+
+        Assert.Equal(jobs.AsEnumerable().Reverse().Select(j => j.Id), page.Items.Select(j => j.Id));
+        Assert.Equal([3, 2, 1], page.Items.Select(j => j.TaskCount));
+        Assert.Equal(3, page.TotalCount);
+        Assert.Equal(1, page.Page);
+        Assert.Equal(20, page.PageSize);
+        var newest = page.Items[0];
+        Assert.Equal("Nightly sync", newest.Name);
+        Assert.Equal("Copies customers", newest.Description);
+        Assert.Equal("Queued", newest.Status);
+        Assert.Equal(RunnerPersistenceHost.StartTime.AddMinutes(2), newest.CreatedAt);
+        Assert.Null(newest.StartedAt);
+        Assert.Null(newest.FinishedAt);
+        Assert.Null(newest.DeletedAt);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_SameCreationTime_AreOrderedByIdDescending()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var first = TestJobs.WithTasks("a");
+        var second = TestJobs.WithTasks("a");
+        var third = TestJobs.WithTasks("a");
+        foreach (var job in new[] { first, second, third })
+        {
+            await SaveNewAsync(host, job);
+        }
+
+        var page = await ListAsync(host, Query());
+
+        Assert.Equal(new[] { first.Id, second.Id, third.Id }.OrderByDescending(id => id), page.Items.Select(j => j.Id));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_Pages_AreSlicesOfTheSameOrder()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var newestFirst = (await SaveJobsAsync(host, 5)).AsEnumerable().Reverse().Select(j => j.Id).ToList();
+
+        var first = await ListAsync(host, Query(1, 2));
+        var second = await ListAsync(host, Query(2, 2));
+        var third = await ListAsync(host, Query(3, 2));
+
+        Assert.Equal(newestFirst.Take(2), first.Items.Select(j => j.Id));
+        Assert.Equal(newestFirst.Skip(2).Take(2), second.Items.Select(j => j.Id));
+        Assert.Equal(newestFirst.Skip(4), third.Items.Select(j => j.Id));
+        Assert.All(new[] { first, second, third }, page => Assert.Equal(5, page.TotalCount));
+        Assert.Equal(3, third.Page);
+        Assert.Equal(2, third.PageSize);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_NoJobs_ReturnsAnEmptyPage()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+
+        var page = await ListAsync(host, Query());
+
+        Assert.Empty(page.Items);
+        Assert.Equal(0, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_PagePastTheEnd_IsEmptyButKeepsTheTotal()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsAsync(host, 3);
+
+        var page = await ListAsync(host, Query(5, 2));
+
+        Assert.Empty(page.Items);
+        Assert.Equal(3, page.TotalCount);
+        Assert.Equal(5, page.Page);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_LargestPageNumber_IsEmptyWithoutOverflowing()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsAsync(host, 2);
+
+        var page = await ListAsync(host, Query(int.MaxValue, 1000));
+
+        Assert.Empty(page.Items);
+        Assert.Equal(2, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_SoftDeletedJobs_AreHiddenUnlessIncluded()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var jobs = await SaveJobsAsync(host, 3);
+        await host.ExecuteAsync($"""UPDATE jobs SET "DeletedAt" = '2026-11-21T09:30:00Z' WHERE "Id" = '{jobs[1].Id}'""");
+
+        var live = await ListAsync(host, Query());
+        var all = await ListAsync(host, Query(includeDeleted: true));
+
+        Assert.Equal([jobs[2].Id, jobs[0].Id], live.Items.Select(j => j.Id));
+        Assert.Equal(2, live.TotalCount);
+        Assert.Equal([jobs[2].Id, jobs[1].Id, jobs[0].Id], all.Items.Select(j => j.Id));
+        Assert.Equal(3, all.TotalCount);
+        Assert.Equal(new DateTimeOffset(2026, 11, 21, 9, 30, 0, TimeSpan.Zero), all.Items[1].DeletedAt);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_ReadsWithoutTrackingAnything()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsAsync(host, 2);
+
+        await using var scope = host.NewScope();
+        await scope.ServiceProvider.GetRequiredService<IJobReadStore>().ListAsync(Query(), CancellationToken.None);
+
+        Assert.Empty(scope.ServiceProvider.GetRequiredService<Infrastructure.Persistence.RunnerDbContext>().ChangeTracker.Entries());
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_ExistingJob_ReturnsItsDataWithTheTasksInPositionOrder()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a", "b", "c");
+        await SaveNewAsync(host, job);
+
+        await using var scope = host.NewScope();
+        var details = await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(job.Id, CancellationToken.None);
+
+        Assert.NotNull(details);
+        Assert.Equal(job.Id, details.Id);
+        Assert.Equal("Nightly sync", details.Name);
+        Assert.Equal("Copies customers", details.Description);
+        Assert.Equal("Queued", details.Status);
+        Assert.Equal(RunnerPersistenceHost.StartTime, details.CreatedAt);
+        Assert.Equal(RunnerPersistenceHost.StartTime, details.UpdatedAt);
+        Assert.Null(details.StartedAt);
+        Assert.Null(details.FinishedAt);
+        Assert.Null(details.DeletedAt);
+        Assert.Equal([1, 2, 3], details.Tasks.Select(t => t.Position));
+        Assert.Equal(["a", "b", "c"], details.Tasks.Select(t => t.TaskType));
+        Assert.Equal(300, details.Tasks[0].TimeoutSeconds);
+        Assert.Null(details.Tasks[1].TimeoutSeconds);
+        Assert.Equal(3, details.Tasks[2].Parameters.GetProperty("step").GetInt32());
+        Assert.All(details.Tasks, task =>
+        {
+            Assert.Equal("Pending", task.Status);
+            Assert.Null(task.StartedAt);
+            Assert.Null(task.FinishedAt);
+        });
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_TasksStoredInAnotherOrder_ComeBackInPositionOrder()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a", "b", "c");
+        await SaveNewAsync(host, job);
+
+        // Drop the unique (JobId, Position) index so that only the query's own ordering counts, then reverse the positions.
+        await host.ExecuteAsync("""DROP INDEX "IX_job_tasks_JobId_Position" """);
+        await host.ExecuteAsync("""UPDATE job_tasks SET "Position" = 4 - "Position" """);
+
+        await using var scope = host.NewScope();
+        var details = await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(job.Id, CancellationToken.None);
+
+        Assert.Equal([1, 2, 3], details!.Tasks.Select(t => t.Position));
+        Assert.Equal(["c", "b", "a"], details.Tasks.Select(t => t.TaskType));
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_SoftDeletedJob_IsReturnedWithItsDeletionTime()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a");
+        await SaveNewAsync(host, job);
+        await host.ExecuteAsync("""UPDATE jobs SET "DeletedAt" = '2026-11-21T09:30:00Z'""");
+
+        await using var scope = host.NewScope();
+        var details = await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(job.Id, CancellationToken.None);
+
+        Assert.NotNull(details);
+        Assert.Equal(new DateTimeOffset(2026, 11, 21, 9, 30, 0, TimeSpan.Zero), details.DeletedAt);
+        Assert.Single(details.Tasks);
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_ParametersWithPlaceholders_AreUnchanged()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        const string json = """{"customerId":"{{tasks.1.output.items[0].id}}","nested":{"list":[1,2.5,{"x":null}]},"flag":true}""";
+        var job = Job.Create("Sync", null, [new TaskDefinition("a", TestJobs.Json("""{"seed":1}""")), new TaskDefinition("b", TestJobs.Json(json))]).Value;
+        await SaveNewAsync(host, job);
+
+        await using var scope = host.NewScope();
+        var details = await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(job.Id, CancellationToken.None);
+
+        Assert.True(JsonElement.DeepEquals(TestJobs.Json(json), details!.Tasks[1].Parameters), "The JSON should be unchanged apart from formatting.");
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_UnknownId_ReturnsNull()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+
+        await using var scope = host.NewScope();
+
+        Assert.Null(await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [RequiresDockerFact]
+    public async Task Get_ReadsWithoutTrackingAnything()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a", "b");
+        await SaveNewAsync(host, job);
+
+        await using var scope = host.NewScope();
+        await scope.ServiceProvider.GetRequiredService<IJobReadStore>().GetAsync(job.Id, CancellationToken.None);
+
+        var db = scope.ServiceProvider.GetRequiredService<Infrastructure.Persistence.RunnerDbContext>();
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+}
