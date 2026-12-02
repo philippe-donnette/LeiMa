@@ -98,6 +98,12 @@ internal static class JobListQueryParser
             return started.Error;
         }
 
+        var finished = ParseRange(request.FinishedFrom, request.FinishedTo, "finished");
+        if (finished.IsFailure)
+        {
+            return finished.Error;
+        }
+
         return new JobListQuery(
             page.Value,
             pageSize.Value,
@@ -109,7 +115,8 @@ internal static class JobListQueryParser
             taskStatus.Value,
             created.Value,
             updated.Value,
-            started.Value);
+            started.Value,
+            finished.Value);
     }
 
     /// <summary>Trims a text filter; blank means no filter.</summary>
