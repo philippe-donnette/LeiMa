@@ -44,6 +44,7 @@ public class ListJobsTests
         Assert.Null(query.TaskType);
         Assert.Null(query.TaskStatus);
         Assert.True(query.Created.IsEmpty);
+        Assert.True(query.Updated.IsEmpty);
     }
 
     [Fact]
@@ -251,6 +252,26 @@ public class ListJobsTests
         Assert.Equal("query.date_range_invalid", result.Error.Code);
         Assert.Contains("createdFrom must be before createdTo", result.Error.Message);
         Assert.Equal(0, _store.Calls);
+    }
+
+    [Fact]
+    public async Task Execute_UpdatedRange_ReachesItsOwnFilter()
+    {
+        var query = await QueryOfAsync(new ListJobsRequest(UpdatedFrom: "2026-02-01", UpdatedTo: "2026-02-02"));
+
+        Assert.Equal(
+            new DateRange(new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 2, 2, 0, 0, 0, TimeSpan.Zero)),
+            query.Updated);
+        Assert.True(query.Created.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Execute_UpdatedRangeWhoseStartIsNotBeforeItsEnd_IsRefusedNamingIt()
+    {
+        var result = await ListAsync(new ListJobsRequest(UpdatedFrom: "2026-02-02", UpdatedTo: "2026-02-01"));
+
+        Assert.Equal("query.date_range_invalid", result.Error.Code);
+        Assert.Contains("updatedFrom must be before updatedTo", result.Error.Message);
     }
 
     [Fact]
