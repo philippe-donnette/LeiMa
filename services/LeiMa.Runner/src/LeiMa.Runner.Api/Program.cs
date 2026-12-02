@@ -10,6 +10,7 @@ builder.AddLeiMaDefaults();
 builder.Services.AddRunnerInfrastructure();
 builder.Services.AddValidatedOptions<RunnerLimitsOptions>(builder.Configuration, RunnerLimitsOptions.SectionName);
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToLimits());
+builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToJobListLimits());
 builder.Services.AddScoped<CreateJob>();
 
 var app = builder.Build();

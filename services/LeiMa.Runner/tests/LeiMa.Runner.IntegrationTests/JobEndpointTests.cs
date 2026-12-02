@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using LeiMa.Common.Testing;
+using LeiMa.Runner.Application.Jobs;
 using Microsoft.AspNetCore.Http.Metadata;
 
 namespace LeiMa.Runner.IntegrationTests;
@@ -51,6 +52,47 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
         Assert.Equal(JsonValueKind.Null, tasks[1].GetProperty("timeoutSeconds").ValueKind);
         Assert.Equal("{{tasks.1.output.items[0].id}}", tasks[1].GetProperty("parameters").GetProperty("customerId").GetString());
         Assert.Equal("Pending", tasks[1].GetProperty("status").GetString());
+    }
+
+    [RequiresDockerFact]
+    public async Task Post_ValidJob_ReturnsTheTimesOfTheJobAndItsTasks()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var response = await api.Client.PostAsync("/jobs", Body(ValidJob()));
+
+        var job = await ReadAsync(response);
+        Assert.Equal(api.Now, job.GetProperty("createdAt").GetDateTimeOffset());
+        Assert.Equal(api.Now, job.GetProperty("updatedAt").GetDateTimeOffset());
+        foreach (var name in new[] { "startedAt", "finishedAt", "deletedAt" })
+        {
+            Assert.Equal(JsonValueKind.Null, job.GetProperty(name).ValueKind);
+        }
+
+        foreach (var task in job.GetProperty("tasks").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, task.GetProperty("startedAt").ValueKind);
+            Assert.Equal(JsonValueKind.Null, task.GetProperty("finishedAt").ValueKind);
+        }
+    }
+
+    [RequiresDockerFact]
+    public async Task Limits_MaxPageSize_DefaultsToOneHundredAndCanBeConfigured()
+    {
+        await using var defaults = await RunnerApiHost.CreateAsync(postgres);
+        await using var configured = await RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxPageSize", "25"));
+
+        Assert.Equal(100, defaults.GetRequiredService<JobListLimits>().MaxPageSize);
+        Assert.Equal(25, configured.GetRequiredService<JobListLimits>().MaxPageSize);
+    }
+
+    [RequiresDockerFact]
+    public async Task Startup_MaxPageSizeOutOfRange_StopsTheService()
+    {
+        var error = await Assert.ThrowsAnyAsync<Exception>(
+            () => RunnerApiHost.CreateAsync(postgres, ("Runner:Limits:MaxPageSize", "0")));
+
+        Assert.Contains("MaxPageSize", error.ToString());
     }
 
     [RequiresDockerFact]
