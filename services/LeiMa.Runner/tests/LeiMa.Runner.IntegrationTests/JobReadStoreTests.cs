@@ -511,6 +511,60 @@ public class JobReadStoreTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task List_DeletedRange_KeepsOnlyDeletedJobsInTheRange()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsWithTimesAsync(host, "DeletedAt");
+
+        var inside = await ListAsync(host, Query(includeDeleted: true) with { Deleted = new DateRange(Day(2), Day(3)) });
+        var from = await ListAsync(host, Query(includeDeleted: true) with { Deleted = new DateRange(Day(2), null) });
+        var to = await ListAsync(host, Query(includeDeleted: true) with { Deleted = new DateRange(null, Day(3)) });
+
+        Assert.Equal(["j2"], Names(inside));
+        Assert.Equal(["j2", "j3"], Names(from));
+        Assert.Equal(["j1", "j2"], Names(to));
+        Assert.Equal(2, to.TotalCount);
+        Assert.All(to.Items, job => Assert.NotNull(job.DeletedAt));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DeletedRange_NeverMatchesALiveJob()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 3);
+
+        var page = await ListAsync(host, Query(includeDeleted: true) with { Deleted = new DateRange(null, Day(31)) });
+
+        Assert.Empty(page.Items);
+        Assert.Equal(0, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DeletedRangeWithoutIncludeDeleted_FindsNothing()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsWithTimesAsync(host, "DeletedAt");
+
+        var page = await ListAsync(host, Query() with { Deleted = new DateRange(Day(1), null) });
+
+        Assert.Empty(page.Items);
+        Assert.Equal(0, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DeletedRangeAndOtherFilters_MustAllMatch()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsWithTimesAsync(host, "DeletedAt");
+
+        var page = await ListAsync(
+            host,
+            Query(includeDeleted: true) with { Deleted = new DateRange(Day(1), null), Created = Minutes(2, null), Name = "j" });
+
+        Assert.Equal(["j2", "j3"], Names(page));
+    }
+
+    [RequiresDockerFact]
     public async Task List_ReadsWithoutTrackingAnything()
     {
         await using var host = await RunnerPersistenceHost.CreateAsync(postgres);

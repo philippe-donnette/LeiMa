@@ -166,6 +166,18 @@ internal sealed class JobReadStore : IJobReadStore
             jobs = jobs.Where(job => job.FinishedAt < finishedTo);
         }
 
+        // A live job has no DeletedAt, so a bound on it keeps deleted jobs only. The use case turns IncludeDeleted on when a
+        // bound is given; without it the soft-deleted jobs were already removed above, so the result is empty.
+        if (query.Deleted.From is { } deletedFrom)
+        {
+            jobs = jobs.Where(job => job.DeletedAt >= deletedFrom);
+        }
+
+        if (query.Deleted.To is { } deletedTo)
+        {
+            jobs = jobs.Where(job => job.DeletedAt < deletedTo);
+        }
+
         var total = await jobs.LongCountAsync(cancellationToken);
 
         // The page number can be as large as an int, so the offset is worked out as a long; a page past the end is empty.
