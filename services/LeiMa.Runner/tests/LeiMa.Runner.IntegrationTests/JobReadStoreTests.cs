@@ -352,6 +352,90 @@ public class JobReadStoreTests(PostgreSqlFixture postgres)
         Assert.Equal(1, page.TotalCount);
     }
 
+    /// <summary>Saves jobs named j0, j1, ... created one minute apart, starting at the start time of the test host.</summary>
+    private static async Task SaveTimedJobsAsync(PostgresTestHost host, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            await SaveAllAsync(host, NamedJob($"j{i}"));
+        }
+    }
+
+    private static DateRange Minutes(int? from, int? to) => new(
+        from is null ? null : RunnerPersistenceHost.StartTime.AddMinutes(from.Value),
+        to is null ? null : RunnerPersistenceHost.StartTime.AddMinutes(to.Value));
+
+    [RequiresDockerFact]
+    public async Task List_CreatedRange_IncludesTheStartAndExcludesTheEnd()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 5);
+
+        var page = await ListAsync(host, Query() with { Created = Minutes(1, 3) });
+
+        Assert.Equal(["j1", "j2"], Names(page));
+        Assert.Equal(2, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_CreatedRangeWithOneEnd_IsOpenOnTheOtherSide()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 5);
+
+        var after = await ListAsync(host, Query() with { Created = Minutes(3, null) });
+        var before = await ListAsync(host, Query() with { Created = Minutes(null, 2) });
+
+        Assert.Equal(["j3", "j4"], Names(after));
+        Assert.Equal(["j0", "j1"], Names(before));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_CreatedRangeWithNoJobs_ReturnsAnEmptyPage()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 3);
+
+        var page = await ListAsync(host, Query() with { Created = Minutes(10, 20) });
+
+        Assert.Empty(page.Items);
+        Assert.Equal(0, page.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_UpdatedRange_FiltersOnTheTimeOfTheLastUpdate()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 3);
+        await host.ExecuteAsync("""UPDATE jobs SET "UpdatedAt" = '2026-12-01T10:00:00Z' WHERE "Name" = 'j0'""");
+        await host.ExecuteAsync("""UPDATE jobs SET "UpdatedAt" = '2026-12-02T10:00:00Z' WHERE "Name" = 'j1'""");
+        await host.ExecuteAsync("""UPDATE jobs SET "UpdatedAt" = '2026-12-03T10:00:00Z' WHERE "Name" = 'j2'""");
+        var day2 = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+        var day3 = new DateTimeOffset(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
+
+        var inside = await ListAsync(host, Query() with { Updated = new DateRange(day2, day3) });
+        var from = await ListAsync(host, Query() with { Updated = new DateRange(day2, null) });
+        var to = await ListAsync(host, Query() with { Updated = new DateRange(null, day3) });
+
+        Assert.Equal(["j1"], Names(inside));
+        Assert.Equal(["j1", "j2"], Names(from));
+        Assert.Equal(["j0", "j1"], Names(to));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_CreatedAndUpdatedRanges_MustBothMatch()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 4);
+        await host.ExecuteAsync("""UPDATE jobs SET "UpdatedAt" = '2026-12-05T00:00:00Z' WHERE "Name" IN ('j1', 'j3')""");
+
+        var page = await ListAsync(
+            host,
+            Query() with { Created = Minutes(1, 3), Updated = new DateRange(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero), null) });
+
+        Assert.Equal(["j1"], Names(page));
+    }
+
     [RequiresDockerFact]
     public async Task List_ReadsWithoutTrackingAnything()
     {

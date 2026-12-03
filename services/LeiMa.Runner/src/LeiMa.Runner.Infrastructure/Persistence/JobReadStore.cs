@@ -123,6 +123,27 @@ internal sealed class JobReadStore : IJobReadStore
                 (taskType == null || task.TaskType == taskType) && (taskStatus == null || task.Status == taskStatus)));
         }
 
+        // A range keeps the times from its start (included) up to its end (excluded); an open end filters nothing.
+        if (query.Created.From is { } createdFrom)
+        {
+            jobs = jobs.Where(job => job.CreatedAt >= createdFrom);
+        }
+
+        if (query.Created.To is { } createdTo)
+        {
+            jobs = jobs.Where(job => job.CreatedAt < createdTo);
+        }
+
+        if (query.Updated.From is { } updatedFrom)
+        {
+            jobs = jobs.Where(job => job.UpdatedAt >= updatedFrom);
+        }
+
+        if (query.Updated.To is { } updatedTo)
+        {
+            jobs = jobs.Where(job => job.UpdatedAt < updatedTo);
+        }
+
         var total = await jobs.LongCountAsync(cancellationToken);
 
         // The page number can be as large as an int, so the offset is worked out as a long; a page past the end is empty.
