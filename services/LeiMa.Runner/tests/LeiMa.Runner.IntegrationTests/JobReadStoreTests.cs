@@ -436,6 +436,80 @@ public class JobReadStoreTests(PostgreSqlFixture postgres)
         Assert.Equal(["j1"], Names(page));
     }
 
+    private static DateTimeOffset Day(int day) => new(2026, 12, day, 10, 0, 0, TimeSpan.Zero);
+
+    /// <summary>Saves jobs j0, j1, j2 and j3 and sets the given column to day 1, 2 and 3 of December for j1, j2 and j3; j0 keeps null.</summary>
+    private static async Task SaveJobsWithTimesAsync(PostgresTestHost host, string column)
+    {
+        await SaveTimedJobsAsync(host, 4);
+        for (var day = 1; day <= 3; day++)
+        {
+            await host.ExecuteAsync($"""UPDATE jobs SET "{column}" = '2026-12-0{day}T10:00:00Z' WHERE "Name" = 'j{day}'""");
+        }
+    }
+
+    [RequiresDockerFact]
+    public async Task List_StartedRange_IncludesTheStartExcludesTheEndAndSkipsJobsThatNeverStarted()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsWithTimesAsync(host, "StartedAt");
+
+        var inside = await ListAsync(host, Query() with { Started = new DateRange(Day(2), Day(3)) });
+        var from = await ListAsync(host, Query() with { Started = new DateRange(Day(2), null) });
+        var to = await ListAsync(host, Query() with { Started = new DateRange(null, Day(3)) });
+
+        Assert.Equal(["j2"], Names(inside));
+        Assert.Equal(["j2", "j3"], Names(from));
+        Assert.Equal(["j1", "j2"], Names(to));
+        Assert.Equal(2, to.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_FinishedRange_IncludesTheStartExcludesTheEndAndSkipsJobsThatNeverFinished()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveJobsWithTimesAsync(host, "FinishedAt");
+
+        var inside = await ListAsync(host, Query() with { Finished = new DateRange(Day(1), Day(3)) });
+        var from = await ListAsync(host, Query() with { Finished = new DateRange(Day(3), null) });
+        var to = await ListAsync(host, Query() with { Finished = new DateRange(null, Day(2)) });
+
+        Assert.Equal(["j1", "j2"], Names(inside));
+        Assert.Equal(["j3"], Names(from));
+        Assert.Equal(["j1"], Names(to));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_AnyStartedOrFinishedBound_NeverMatchesAJobWithoutThatTime()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 2);
+
+        var started = await ListAsync(host, Query() with { Started = new DateRange(null, Day(31)) });
+        var finished = await ListAsync(host, Query() with { Finished = new DateRange(Day(1), null) });
+
+        Assert.Empty(started.Items);
+        Assert.Empty(finished.Items);
+        Assert.Equal(0, started.TotalCount);
+        Assert.Equal(0, finished.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_StartedAndFinishedRanges_MustBothMatch()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveTimedJobsAsync(host, 3);
+        await host.ExecuteAsync("""UPDATE jobs SET "StartedAt" = '2026-12-01T10:00:00Z', "FinishedAt" = '2026-12-01T11:00:00Z' WHERE "Name" = 'j0'""");
+        await host.ExecuteAsync("""UPDATE jobs SET "StartedAt" = '2026-12-01T10:00:00Z' WHERE "Name" = 'j1'""");
+        await host.ExecuteAsync("""UPDATE jobs SET "StartedAt" = '2026-12-02T10:00:00Z', "FinishedAt" = '2026-12-02T11:00:00Z' WHERE "Name" = 'j2'""");
+
+        var page = await ListAsync(
+            host,
+            Query() with { Started = new DateRange(Day(1), Day(2)), Finished = new DateRange(Day(1), null) });
+
+        Assert.Equal(["j0"], Names(page));
+    }
+
     [RequiresDockerFact]
     public async Task List_ReadsWithoutTrackingAnything()
     {

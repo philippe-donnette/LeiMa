@@ -144,6 +144,28 @@ internal sealed class JobReadStore : IJobReadStore
             jobs = jobs.Where(job => job.UpdatedAt < updatedTo);
         }
 
+        // StartedAt and FinishedAt are null until the job has started or finished; a comparison with null is never true,
+        // so a job that has not reached that point never matches a range on it.
+        if (query.Started.From is { } startedFrom)
+        {
+            jobs = jobs.Where(job => job.StartedAt >= startedFrom);
+        }
+
+        if (query.Started.To is { } startedTo)
+        {
+            jobs = jobs.Where(job => job.StartedAt < startedTo);
+        }
+
+        if (query.Finished.From is { } finishedFrom)
+        {
+            jobs = jobs.Where(job => job.FinishedAt >= finishedFrom);
+        }
+
+        if (query.Finished.To is { } finishedTo)
+        {
+            jobs = jobs.Where(job => job.FinishedAt < finishedTo);
+        }
+
         var total = await jobs.LongCountAsync(cancellationToken);
 
         // The page number can be as large as an int, so the offset is worked out as a long; a page past the end is empty.
