@@ -245,6 +245,113 @@ public class JobReadStoreTests(PostgreSqlFixture postgres)
         Assert.Equal(3, page.TotalCount);
     }
 
+    private static Job JobWithTypes(string name, params string[] taskTypes) =>
+        Job.Create(name, null, taskTypes.Select(type => new TaskDefinition(type, TestJobs.Json("{}"))).ToList()).Value;
+
+    private static Task SetJobStatusAsync(PostgresTestHost host, Job job, string status) =>
+        host.ExecuteAsync($"""UPDATE jobs SET "Status" = '{status}' WHERE "Id" = '{job.Id}'""");
+
+    private static Task SetTaskStatusAsync(PostgresTestHost host, Job job, int position, string status) =>
+        host.ExecuteAsync($"""UPDATE job_tasks SET "Status" = '{status}' WHERE "JobId" = '{job.Id}' AND "Position" = {position}""");
+
+    [RequiresDockerFact]
+    public async Task List_StatusFilter_KeepsJobsWithOneOfTheGivenStatuses()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var queued = NamedJob("queued");
+        var running = NamedJob("running");
+        var failed = NamedJob("failed");
+        await SaveAllAsync(host, queued, running, failed);
+        await SetJobStatusAsync(host, running, "Running");
+        await SetJobStatusAsync(host, failed, "Failed");
+
+        var one = await ListAsync(host, Query() with { Statuses = [JobStatus.Running] });
+        var two = await ListAsync(host, Query() with { Statuses = [JobStatus.Queued, JobStatus.Failed] });
+        var any = await ListAsync(host, Query());
+
+        Assert.Equal(["running"], Names(one));
+        Assert.Equal(["failed", "queued"], Names(two));
+        Assert.Equal(2, two.TotalCount);
+        Assert.Equal(3, any.TotalCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TaskTypeFilter_KeepsJobsWithATaskOfExactlyThatType()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(
+            host,
+            JobWithTypes("one", "provider.list", "provider.sync"),
+            JobWithTypes("two", "provider.list"),
+            JobWithTypes("three", "provider.other"));
+
+        var page = await ListAsync(host, Query() with { TaskType = "provider.sync" });
+        var both = await ListAsync(host, Query() with { TaskType = "provider.list" });
+        var partial = await ListAsync(host, Query() with { TaskType = "provider" });
+
+        Assert.Equal(["one"], Names(page));
+        Assert.Equal(["one", "two"], Names(both));
+        Assert.Empty(partial.Items);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TaskStatusFilter_KeepsJobsWithATaskInThatStatus()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var first = JobWithTypes("one", "a", "b");
+        var second = JobWithTypes("two", "a", "b");
+        await SaveAllAsync(host, first, second);
+        await SetTaskStatusAsync(host, first, 2, "Failed");
+
+        var page = await ListAsync(host, Query() with { TaskStatus = JobTaskStatus.Failed });
+
+        Assert.Equal(["one"], Names(page));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TaskTypeAndTaskStatus_MustBeOnTheSameTask()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var failedSync = JobWithTypes("failed sync", "x", "y");
+        var syncFailedElsewhere = JobWithTypes("other failed", "x", "y");
+        await SaveAllAsync(host, failedSync, syncFailedElsewhere);
+        await SetTaskStatusAsync(host, failedSync, 1, "Failed");
+        await SetTaskStatusAsync(host, syncFailedElsewhere, 2, "Failed");
+
+        var page = await ListAsync(host, Query() with { TaskType = "x", TaskStatus = JobTaskStatus.Failed });
+
+        Assert.Equal(["failed sync"], Names(page));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_JobWithSeveralMatchingTasks_IsListedAndCountedOnce()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        await SaveAllAsync(host, JobWithTypes("many", "x", "x", "y"));
+
+        var page = await ListAsync(host, Query() with { TaskType = "x", TaskStatus = JobTaskStatus.Pending });
+
+        Assert.Single(page.Items);
+        Assert.Equal(1, page.TotalCount);
+        Assert.Equal(3, page.Items[0].TaskCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_FiltersOfDifferentKinds_AreCombinedWithAnd()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var match = JobWithTypes("Sync match", "x");
+        var wrongName = JobWithTypes("Report", "x");
+        var wrongStatus = JobWithTypes("Sync running", "x");
+        await SaveAllAsync(host, match, wrongName, wrongStatus);
+        await SetJobStatusAsync(host, wrongStatus, "Running");
+
+        var page = await ListAsync(host, Query() with { Name = "sync", Statuses = [JobStatus.Queued], TaskType = "x" });
+
+        Assert.Equal(["Sync match"], Names(page));
+        Assert.Equal(1, page.TotalCount);
+    }
+
     [RequiresDockerFact]
     public async Task List_ReadsWithoutTrackingAnything()
     {

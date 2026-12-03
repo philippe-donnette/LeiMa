@@ -107,6 +107,22 @@ internal sealed class JobReadStore : IJobReadStore
             jobs = jobs.Where(job => EF.Functions.ILike(job.Description!, pattern, LikeEscape));
         }
 
+        if (query.Statuses.Count > 0)
+        {
+            var statuses = query.Statuses.ToList();
+            jobs = jobs.Where(job => statuses.Contains(job.Status));
+        }
+
+        // Both task filters apply to the same task, so one task must have the type and the status. A job with several
+        // matching tasks is still one row, because the tasks are only tested for existence, never joined.
+        if (query.TaskType is not null || query.TaskStatus is not null)
+        {
+            var taskType = query.TaskType;
+            var taskStatus = query.TaskStatus;
+            jobs = jobs.Where(job => job.Tasks.Any(task =>
+                (taskType == null || task.TaskType == taskType) && (taskStatus == null || task.Status == taskStatus)));
+        }
+
         var total = await jobs.LongCountAsync(cancellationToken);
 
         // The page number can be as large as an int, so the offset is worked out as a long; a page past the end is empty.
