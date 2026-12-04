@@ -38,6 +38,13 @@ internal sealed partial class JobRepository : IJobRepository
             .FirstOrDefaultAsync(job => job.Id == id, cancellationToken);
 
     /// <inheritdoc />
+    public void Remove(Job job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        _db.Jobs.Remove(job);
+    }
+
+    /// <inheritdoc />
     public async Task<Result> SaveChangesAsync(CancellationToken cancellationToken)
     {
         try

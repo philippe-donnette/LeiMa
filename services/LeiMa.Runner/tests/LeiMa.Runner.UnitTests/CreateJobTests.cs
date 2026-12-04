@@ -251,6 +251,8 @@ public class CreateJobTests
         public Task<Job?> GetAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(Added.FirstOrDefault(job => job.Id == id));
 
+        public void Remove(Job job) => Added.Remove(job);
+
         public Task<Result> SaveChangesAsync(CancellationToken cancellationToken)
         {
             SaveCount++;

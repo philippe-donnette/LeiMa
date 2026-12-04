@@ -110,6 +110,54 @@ public class JobPersistenceTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task Remove_Job_DeletesItAndItsTasksAndLeavesOtherJobsAlone()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var removed = TestJobs.WithTasks("a", "b", "c");
+        var kept = TestJobs.WithTasks("d", "e");
+        await SaveNewAsync(host, removed);
+        await SaveNewAsync(host, kept);
+
+        await using (var scope = host.NewScope())
+        {
+            Repository(scope).Remove(await LoadAsync(scope, removed.Id));
+            Assert.True((await Repository(scope).SaveChangesAsync(CancellationToken.None)).IsSuccess);
+        }
+
+        await using var check = host.NewScope();
+        Assert.Null(await Repository(check).GetAsync(removed.Id, CancellationToken.None));
+        Assert.Equal(["d", "e"], (await LoadAsync(check, kept.Id)).Tasks.Select(t => t.TaskType));
+        Assert.Equal(1, await Context(check).Jobs.CountAsync());
+        Assert.Equal(2, await Context(check).Set<JobTask>().CountAsync());
+    }
+
+    [RequiresDockerFact]
+    public async Task Remove_JobChangedByAnotherWriter_ReturnsConflictAndKeepsTheJob()
+    {
+        await using var host = await RunnerPersistenceHost.CreateAsync(postgres);
+        var job = TestJobs.WithTasks("a", "b");
+        await SaveNewAsync(host, job);
+
+        await using var remover = host.NewScope();
+        await using var writer = host.NewScope();
+        var toRemove = await LoadAsync(remover, job.Id);
+        var changed = await LoadAsync(writer, job.Id);
+
+        Context(writer).Entry(changed).Property(j => j.Name).CurrentValue = "changed meanwhile";
+        Assert.True((await Repository(writer).SaveChangesAsync(CancellationToken.None)).IsSuccess);
+
+        Repository(remover).Remove(toRemove);
+        var result = await Repository(remover).SaveChangesAsync(CancellationToken.None);
+
+        Assert.True(result.IsFailure, "The delete should have lost against the change.");
+        Assert.Equal(IJobRepository.ConcurrencyConflictCode, result.Error.Code);
+        await using var check = host.NewScope();
+        var stored = await LoadAsync(check, job.Id);
+        Assert.Equal("changed meanwhile", stored.Name);
+        Assert.Equal(2, stored.Tasks.Count);
+    }
+
+    [RequiresDockerFact]
     public async Task Save_JobChangedByAnotherWriter_ReturnsConflictAndKeepsTheFirstChange()
     {
         await using var host = await RunnerPersistenceHost.CreateAsync(postgres);

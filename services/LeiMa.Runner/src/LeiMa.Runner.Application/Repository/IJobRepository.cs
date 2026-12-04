@@ -23,6 +23,10 @@ public interface IJobRepository
     /// <returns>The job, or <c>null</c> if no job has that id.</returns>
     Task<Job?> GetAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Registers a loaded job to be deleted for good, together with its tasks, by the next <see cref="SaveChangesAsync"/>.</summary>
+    /// <param name="job">The job to delete; it must have been returned by <see cref="GetAsync"/> in the same scope.</param>
+    void Remove(Job job);
+
     /// <summary>Atomically writes every new job and every change made to a loaded job since it was loaded.</summary>
     /// <param name="cancellationToken">Cancels the save.</param>
     /// <returns>
