@@ -72,6 +72,15 @@ internal sealed class RunnerApiHost : IAsyncDisposable
                 $"No {method} endpoint for '{route}'. Mapped: {string.Join(", ", endpoints.Select(e => $"'{e.RoutePattern.RawText}'"))}");
     }
 
+    /// <summary>Runs SQL straight on the database, to set up states the Api cannot reach yet, such as a soft-deleted job.</summary>
+    /// <param name="sql">The SQL statement.</param>
+    /// <returns>A task that completes when the statement has run.</returns>
+    public async Task ExecuteAsync(string sql)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<RunnerDbContext>().Database.ExecuteSqlRawAsync(sql);
+    }
+
     /// <summary>Counts the jobs in the database.</summary>
     /// <returns>The number of jobs.</returns>
     public async Task<int> CountJobsAsync()
