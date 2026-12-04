@@ -57,12 +57,25 @@ flowchart LR
 Returns one job with its tasks. Soft-deleted jobs are returned too, with their `deletedAt`.
 ```json
 {
-  "id": "0198…", "name": "Nightly sync", "description": "optional", "status": "Queued",
-  "createdAt": "2026-12-01T10:00:00+00:00", "updatedAt": "2026-12-01T10:00:00+00:00",
-  "startedAt": null, "finishedAt": null, "deletedAt": null,
+  "id": "0198…",
+  "name": "Nightly sync",
+  "description": "optional",
+  "status": "Queued",
+  "createdAt": "2026-12-01T10:00:00+00:00",
+  "updatedAt": "2026-12-01T10:00:00+00:00",
+  "startedAt": null,
+  "finishedAt": null,
+  "deletedAt": null,
   "tasks": [
-    { "position": 1, "taskType": "provider.list", "parameters": { "page": 1 }, "timeoutSeconds": 90,
-      "status": "Pending", "startedAt": null, "finishedAt": null }
+    {
+      "position": 1,
+      "taskType": "provider.list",
+      "parameters": { "page": 1 },
+      "timeoutSeconds": 90,
+      "status": "Pending",
+      "startedAt": null,
+      "finishedAt": null
+    }
   ]
 }
 ```
@@ -78,6 +91,67 @@ flowchart LR
     E -->|"200, or 404 job.not_found"| C
 ```
 
+### GET /jobs
+Lists jobs as a page of summaries, newest first (`createdAt`, then `id`). Every parameter is optional.
+```json
+{
+  "items": [
+    {
+      "id": "0198…",
+      "name": "Nightly sync",
+      "description": "optional",
+      "status": "Queued",
+      "taskCount": 2,
+      "createdAt": "2026-12-01T10:00:00+00:00",
+      "updatedAt": "2026-12-01T10:00:00+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "deletedAt": null
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "totalCount": 1
+}
+```
+- An item has no `tasks` and no parameters; get the job for those. No match is `200` with `items: []` and `totalCount: 0`; a page past the end is the same with the real `totalCount`.
+- **Paging:** `page` (default 1) and `pageSize` (default 20, at most `MaxPageSize`, see Limits). `totalCount` counts the jobs that match the filters, not all jobs.
+- **Deleted jobs:** soft-deleted jobs are left out unless `includeDeleted=true` (`false` is the default).
+- **Filters** combine with AND, apply before the count and the paging, and ignore surrounding spaces; a blank text filter is no filter.
+
+| Parameter | Keeps jobs where |
+|---|---|
+| `name`, `description` | the text contains the value, ignoring case; `%` and `_` are ordinary characters |
+| `status` | the status is any of the values, ignoring case; repeat it: `status=Queued&status=Running` |
+| `taskType` | a task has exactly this type (case-sensitive) |
+| `taskStatus` | a task has this status, ignoring case |
+| `createdFrom`, `createdTo`, `updatedFrom`, `updatedTo`, `startedFrom`, `startedTo`, `finishedFrom`, `finishedTo`, `deletedFrom`, `deletedTo` | the time is in the range (see below) |
+
+- `taskType` and `taskStatus` together must hold **on the same task**: `taskType=x&taskStatus=Failed` is a job whose task of type `x` failed, not a job with some `x` task and some failed task. A job with several matching tasks is listed and counted once.
+- **Dates** are ISO 8601: `2026-12-01`, `2026-12-01T10:30Z`, `2026-12-01T10:30:00Z` or `2026-12-01T10:30:00.123+02:00`, converted to UTC. A date without a time is midnight UTC, and a time without an offset is UTC. `From` is **included** and `To` is **excluded**, and either can be used alone. `From` must be before `To`, so equal bounds are refused.
+- A job that has no value for the field (not started, not finished, not deleted) never matches a range on it. `deletedFrom` and `deletedTo` only match deleted jobs, so they return them even without `includeDeleted`.
+- In a URL a `+` is a space: write the offset as `%2B02:00`, or use `Z`.
+
+| Code (all `400`) | Refused when |
+|---|---|
+| `query.page_invalid`, `query.page_size_invalid` | the number is not a whole number from 1 up to the largest `int` (`page`) or to `MaxPageSize` (`pageSize`); the message gives the valid range |
+| `query.include_deleted_invalid` | `includeDeleted` is not `true` or `false` |
+| `query.status_invalid`, `query.task_status_invalid` | the status does not exist; the message lists the valid ones |
+| `query.date_invalid` | a date is not in the formats above; the message names the parameter |
+| `query.date_range_invalid` | `From` is not before `To` |
+
+Messages quote at most 40 characters of the client's value, and no request value is logged.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"GET /jobs?filters"| E["JobEndpoints<br/>(Api)"]
+    E --> U["ListJobs<br/>(Application)"]
+    U -->|"JobListQueryParser<br/>raw strings to JobListQuery"| Q["JobListQuery"]
+    U -->|"ListAsync(query)"| R["IJobReadStore<br/>(PostgreSQL)"]
+    R -->|"count, then one page"| U
+    E -->|"200 PagedResult, or 400 query.*"| C
+```
+
 ### Placeholders
 A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
 
@@ -89,8 +163,9 @@ Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration sour
 | `MaxTasksPerJob` | 100 | 1 to 1000 | tasks in one job |
 | `MaxTaskTimeoutSeconds` | 86400 | 1 to 604800 | `timeoutSeconds` of a task |
 | `MaxRequestBodyBytes` | 1048576 | 1024 to 104857600 | the body of `POST /jobs` (HTTP 413 above it) |
+| `MaxPageSize` | 100 | 1 to 1000 | `pageSize` of `GET /jobs`; also its default when lower than 20 |
 
-The first two become `JobLimits`, which the domain applies; the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
+The first two become `JobLimits`, which the domain applies; `MaxPageSize` becomes `JobListLimits` (Application); the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
 
 ## Data
 - PostgreSQL, database `runner` (one database per service), connection string name `runner`.
