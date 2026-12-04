@@ -374,6 +374,143 @@ public class JobReadEndpointTests(PostgreSqlFixture postgres)
         }
     }
 
+    /// <summary>
+    /// Creates three jobs one day apart, at 10:00 UTC on 2026-01-01 (<c>j0</c>), 2026-01-02 (<c>j1</c>) and 2026-01-03 (<c>j2</c>);
+    /// the fake clock of the Api starts at midnight on 2026-01-01.
+    /// </summary>
+    private static async Task<List<Guid>> CreateOneJobPerDayAsync(RunnerApiHost api)
+    {
+        api.Advance(TimeSpan.FromHours(10));
+        var ids = new List<Guid>();
+        foreach (var name in new[] { "j0", "j1", "j2" })
+        {
+            ids.Add(await CreateAsync(api, name));
+            api.Advance(TimeSpan.FromDays(1));
+        }
+
+        return ids;
+    }
+
+    [RequiresDockerFact]
+    public async Task List_CreatedRange_IncludesTheStartAndExcludesTheEnd()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateOneJobPerDayAsync(api);
+
+        var fromOnly = await ListAsync(api, "createdFrom=2026-01-02T10:00:00Z");
+        var toOnly = await ListAsync(api, "createdTo=2026-01-03T10:00:00Z");
+        var both = await ListAsync(api, "createdFrom=2026-01-02T10:00:00Z&createdTo=2026-01-03T10:00:00Z");
+
+        Assert.Equal(["j2", "j1"], Names(fromOnly));
+        Assert.Equal(["j1", "j0"], Names(toOnly));
+        Assert.Equal(["j1"], Names(both));
+        Assert.Equal(1, both.GetProperty("totalCount").GetInt64());
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DateWithoutATime_MeansMidnightUtc()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateOneJobPerDayAsync(api);
+
+        // j1 was created at 10:00 on 2026-01-02, so it is after midnight of that day and not before it.
+        var from = await ListAsync(api, "createdFrom=2026-01-02");
+        var to = await ListAsync(api, "createdTo=2026-01-02");
+
+        Assert.Equal(["j2", "j1"], Names(from));
+        Assert.Equal(["j0"], Names(to));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TimeWithAnOffset_IsConvertedToUtc()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateOneJobPerDayAsync(api);
+
+        // 12:00 at +02:00 is 10:00 UTC, the creation time of j1. The + must be sent as %2B, or it reads as a space.
+        var atTheSameInstant = await ListAsync(api, "createdFrom=2026-01-02T12:00:00%2B02:00");
+        var oneSecondLater = await ListAsync(api, "createdFrom=2026-01-02T12:00:01%2B02:00");
+
+        Assert.Equal(["j2", "j1"], Names(atTheSameInstant));
+        Assert.Equal(["j2"], Names(oneSecondLater));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_UpdatedRange_FiltersOnTheLastChange()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var ids = await CreateOneJobPerDayAsync(api);
+        await api.ExecuteAsync($"""UPDATE jobs SET "UpdatedAt" = '2026-02-01T00:00:00Z' WHERE "Id" = '{ids[0]}'""");
+
+        var recent = await ListAsync(api, "updatedFrom=2026-02-01");
+        var before = await ListAsync(api, "updatedTo=2026-02-01");
+
+        Assert.Equal(["j0"], Names(recent));
+        Assert.Equal(["j2", "j1"], Names(before));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_StartedAndFinishedRanges_NeverMatchJobsThatHaveNotReachedThatPoint()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var ids = await CreateOneJobPerDayAsync(api);
+        await api.ExecuteAsync(
+            $"""UPDATE jobs SET "StartedAt" = '2026-01-02T10:05:00Z', "FinishedAt" = '2026-01-02T10:30:00Z' WHERE "Id" = '{ids[1]}'""");
+        await api.ExecuteAsync($"""UPDATE jobs SET "StartedAt" = '2026-01-03T10:05:00Z' WHERE "Id" = '{ids[2]}'""");
+
+        var started = await ListAsync(api, "startedFrom=2026-01-01");
+        var startedBefore = await ListAsync(api, "startedTo=2026-01-03");
+        var finished = await ListAsync(api, "finishedFrom=2026-01-01");
+        var finishedBefore = await ListAsync(api, "finishedTo=2027-01-01");
+
+        Assert.Equal(["j2", "j1"], Names(started));
+        Assert.Equal(["j1"], Names(startedBefore));
+        Assert.Equal(["j1"], Names(finished));
+        Assert.Equal(["j1"], Names(finishedBefore));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_DeletedRange_ReturnsDeletedJobsWithoutIncludeDeleted()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var ids = await CreateOneJobPerDayAsync(api);
+        await api.ExecuteAsync($"""UPDATE jobs SET "DeletedAt" = '2026-01-04T00:00:00Z' WHERE "Id" = '{ids[0]}'""");
+        await api.ExecuteAsync($"""UPDATE jobs SET "DeletedAt" = '2026-01-06T00:00:00Z' WHERE "Id" = '{ids[1]}'""");
+
+        var any = await ListAsync(api, "deletedFrom=2026-01-01");
+        var late = await ListAsync(api, "deletedFrom=2026-01-05");
+        var early = await ListAsync(api, "deletedTo=2026-01-05");
+
+        Assert.Equal(["j1", "j0"], Names(any));
+        Assert.Equal(["j1"], Names(late));
+        Assert.Equal(["j0"], Names(early));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_BadDates_Return400WithTheErrorCodeAndTheFieldName()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var notIso = await api.Client.GetAsync("/jobs?createdFrom=01/02/2026");
+        using var plusAsSpace = await api.Client.GetAsync("/jobs?updatedTo=2026-01-02T12:00:00+02:00");
+        using var backwards = await api.Client.GetAsync("/jobs?createdFrom=2026-01-03&createdTo=2026-01-02");
+        using var empty = await api.Client.GetAsync("/jobs?startedFrom=2026-01-02&startedTo=2026-01-02");
+
+        Assert.Equal(HttpStatusCode.BadRequest, notIso.StatusCode);
+        var notIsoProblem = await ReadAsync(notIso);
+        Assert.Equal("query.date_invalid", notIsoProblem.GetProperty("code").GetString());
+        Assert.Contains("createdFrom", notIsoProblem.GetProperty("detail").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, plusAsSpace.StatusCode);
+        var spaceProblem = await ReadAsync(plusAsSpace);
+        Assert.Equal("query.date_invalid", spaceProblem.GetProperty("code").GetString());
+        Assert.Contains("updatedTo", spaceProblem.GetProperty("detail").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, backwards.StatusCode);
+        var backwardsProblem = await ReadAsync(backwards);
+        Assert.Equal("query.date_range_invalid", backwardsProblem.GetProperty("code").GetString());
+        Assert.Contains("createdFrom must be before createdTo", backwardsProblem.GetProperty("detail").GetString());
+        Assert.Equal("query.date_range_invalid", (await ReadAsync(empty)).GetProperty("code").GetString());
+    }
+
     [RequiresDockerFact]
     public async Task List_IsAnonymousForNow()
     {
