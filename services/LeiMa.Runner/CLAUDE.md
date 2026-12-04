@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence and job creation (Stories #36, #41 and #42). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, the migrator, the integration tests and `POST /jobs` exist; the other job features (read, update, delete, queue, execution, control, authorization) are in the backlog (stories #43 to #54).
+**State:** skeleton, persistence, job creation and reading (Stories #36, #41, #42 and #43). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}` and `GET /jobs` exist; the other job features (update, delete, queue, execution, control, authorization) are in the backlog (stories #44 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -10,9 +10,9 @@ Runs jobs made of ordered tasks against external provider APIs and keeps their s
 - Does not own provider credentials or user identity: tokens come from LeiMa.Identity.Api (not built yet) through `ITokenProvider`.
 
 ## Public API / events
-- Now: `/health/live` and `/health/ready` (anonymous), and `POST /jobs`. Unknown routes return a ProblemDetails response.
-- Planned: read, update, delete (soft and hard), stop, cancel and restart for jobs. No events yet.
-- **Authorization:** `POST /jobs` is anonymous until story #54 (there is no identity service yet). This is a deliberate exception to "authorization on every endpoint"; do not expose the Runner beyond local development before #54.
+- Now: `/health/live` and `/health/ready` (anonymous), `POST /jobs`, `GET /jobs/{id}` and `GET /jobs`. Unknown routes return a ProblemDetails response.
+- Planned: update, delete (soft and hard), stop, cancel and restart for jobs. No events yet.
+- **Authorization:** the job endpoints are anonymous until story #54 (there is no identity service yet). This is a deliberate exception to "authorization on every endpoint"; do not expose the Runner beyond local development before #54.
 
 ### POST /jobs
 Creates a queued job. Request:
@@ -27,7 +27,7 @@ Creates a queued job. Request:
 }
 ```
 - Positions are the order of `tasks` (1 to n). `parameters` is optional (stored as `{}`) and must be a JSON object; `timeoutSeconds` is optional (the task type's default applies, ADR 0004). Names are at most 200 characters, descriptions 2000, task types 100.
-- Success: `201 Created`, header `Location: /jobs/{id}` and the job: `id`, `name`, `description`, `status` (`Queued`), and `tasks` with `position`, `taskType`, `parameters` (placeholders as sent), `timeoutSeconds` and `status` (`Pending`). `GET /jobs/{id}` (#43) will return the same shape.
+- Success: `201 Created`, header `Location: /jobs/{id}` and the job, in the same shape as `GET /jobs/{id}` (below): status `Queued`, task statuses `Pending`, placeholders as sent.
 - Refused requests return ProblemDetails with the `code` extension and store nothing: `400` for the rules below, `413` for a body over the limit, `415` for a body that is not JSON. Malformed JSON and an empty body are `400`.
 - Any non-empty task type is accepted; unknown types are only rejected once the task provider exists (#46).
 
@@ -53,6 +53,105 @@ flowchart LR
     E -->|"201 or ProblemDetails"| C
 ```
 
+### GET /jobs/{id}
+Returns one job with its tasks. Soft-deleted jobs are returned too, with their `deletedAt`.
+```json
+{
+  "id": "0198…",
+  "name": "Nightly sync",
+  "description": "optional",
+  "status": "Queued",
+  "createdAt": "2026-12-01T10:00:00+00:00",
+  "updatedAt": "2026-12-01T10:00:00+00:00",
+  "startedAt": null,
+  "finishedAt": null,
+  "deletedAt": null,
+  "tasks": [
+    {
+      "position": 1,
+      "taskType": "provider.list",
+      "parameters": { "page": 1 },
+      "timeoutSeconds": 90,
+      "status": "Pending",
+      "startedAt": null,
+      "finishedAt": null
+    }
+  ]
+}
+```
+- Tasks come in `position` order. `parameters` are as stored, so placeholders are still unresolved. `timeoutSeconds` is `null` when the task type's default applies.
+- `startedAt` is when the current run started and `finishedAt` is when it reached `Succeeded`, `Failed` or `Cancelled`; both are `null` otherwise. Nothing sets them yet: the execution and control stories (#48 to #52) do, and a restart clears them.
+- An unknown id is `404` with the code `job.not_found`. An id that is not a GUID is `400` from ASP.NET Core, without a `code`.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"GET /jobs/{id}"| E["JobEndpoints<br/>(Api)"]
+    E --> U["GetJob<br/>(Application)"]
+    U -->|"GetAsync, no tracking"| R["IJobReadStore<br/>(PostgreSQL)"]
+    E -->|"200, or 404 job.not_found"| C
+```
+
+### GET /jobs
+Lists jobs as a page of summaries, newest first (`createdAt`, then `id`). Every parameter is optional.
+```json
+{
+  "items": [
+    {
+      "id": "0198…",
+      "name": "Nightly sync",
+      "description": "optional",
+      "status": "Queued",
+      "taskCount": 2,
+      "createdAt": "2026-12-01T10:00:00+00:00",
+      "updatedAt": "2026-12-01T10:00:00+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "deletedAt": null
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "totalCount": 1
+}
+```
+- An item has no `tasks` and no parameters; get the job for those. No match is `200` with `items: []` and `totalCount: 0`; a page past the end is the same with the real `totalCount`.
+- **Paging:** `page` (default 1) and `pageSize` (default 20, at most `MaxPageSize`, see Limits). `totalCount` counts the jobs that match the filters, not all jobs.
+- **Deleted jobs:** soft-deleted jobs are left out unless `includeDeleted=true` (`false` is the default).
+- **Filters** combine with AND, apply before the count and the paging, and ignore surrounding spaces; a blank text filter is no filter.
+
+| Parameter | Keeps jobs where |
+|---|---|
+| `name`, `description` | the text contains the value, ignoring case; `%` and `_` are ordinary characters |
+| `status` | the status is any of the values, ignoring case; repeat it: `status=Queued&status=Running` |
+| `taskType` | a task has exactly this type (case-sensitive) |
+| `taskStatus` | a task has this status, ignoring case |
+| `createdFrom`, `createdTo`, `updatedFrom`, `updatedTo`, `startedFrom`, `startedTo`, `finishedFrom`, `finishedTo`, `deletedFrom`, `deletedTo` | the time is in the range (see below) |
+
+- `taskType` and `taskStatus` together must hold **on the same task**: `taskType=x&taskStatus=Failed` is a job whose task of type `x` failed, not a job with some `x` task and some failed task. A job with several matching tasks is listed and counted once.
+- **Dates** are ISO 8601: `2026-12-01`, `2026-12-01T10:30Z`, `2026-12-01T10:30:00Z` or `2026-12-01T10:30:00.123+02:00`, converted to UTC. A date without a time is midnight UTC, and a time without an offset is UTC. `From` is **included** and `To` is **excluded**, and either can be used alone. `From` must be before `To`, so equal bounds are refused.
+- A job that has no value for the field (not started, not finished, not deleted) never matches a range on it. `deletedFrom` and `deletedTo` only match deleted jobs, so they return them even without `includeDeleted`.
+- In a URL a `+` is a space: write the offset as `%2B02:00`, or use `Z`.
+
+| Code (all `400`) | Refused when |
+|---|---|
+| `query.page_invalid`, `query.page_size_invalid` | the number is not a whole number from 1 up to the largest `int` (`page`) or to `MaxPageSize` (`pageSize`); the message gives the valid range |
+| `query.include_deleted_invalid` | `includeDeleted` is not `true` or `false` |
+| `query.status_invalid`, `query.task_status_invalid` | the status does not exist; the message lists the valid ones |
+| `query.date_invalid` | a date is not in the formats above; the message names the parameter |
+| `query.date_range_invalid` | `From` is not before `To` |
+
+Messages quote at most 40 characters of the client's value, and no request value is logged.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"GET /jobs?filters"| E["JobEndpoints<br/>(Api)"]
+    E --> U["ListJobs<br/>(Application)"]
+    U -->|"JobListQueryParser<br/>raw strings to JobListQuery"| Q["JobListQuery"]
+    U -->|"ListAsync(query)"| R["IJobReadStore<br/>(PostgreSQL)"]
+    R -->|"count, then one page"| U
+    E -->|"200 PagedResult, or 400 query.*"| C
+```
+
 ### Placeholders
 A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
 
@@ -64,13 +163,15 @@ Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration sour
 | `MaxTasksPerJob` | 100 | 1 to 1000 | tasks in one job |
 | `MaxTaskTimeoutSeconds` | 86400 | 1 to 604800 | `timeoutSeconds` of a task |
 | `MaxRequestBodyBytes` | 1048576 | 1024 to 104857600 | the body of `POST /jobs` (HTTP 413 above it) |
+| `MaxPageSize` | 100 | 1 to 1000 | `pageSize` of `GET /jobs`; also its default when lower than 20 |
 
-The first two become `JobLimits`, which the domain applies; the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
+The first two become `JobLimits`, which the domain applies; `MaxPageSize` becomes `JobListLimits` (Application); the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
 
 ## Data
 - PostgreSQL, database `runner` (one database per service), connection string name `runner`.
 - Tables: `jobs` (name, description, status, soft-delete time) and `job_tasks` (job, `Position`, task type, `Parameters` and `Output` as `jsonb`, timeout, status, `Run`, `ExecutionId`, error code and message). Statuses are stored as text. Both tables have `CreatedAt` / `UpdatedAt` (UTC `timestamptz`, filled from `TimeProvider`) and the `xmin` concurrency token. `(JobId, Position)` is unique.
 - Access goes through `IJobRepository` (Application, `Repository/` folder): `Add`, `GetAsync` (the job with its tasks ordered by `Position`, ordered explicitly in the query) and `SaveChangesAsync`, which returns the conflict error `job.concurrency_conflict` (HTTP 409) when someone else changed the job after it was loaded. The change tracker is the unit of work: one scope, one `SaveChangesAsync`.
+- Reads go through `IJobReadStore` (Application, `ReadStore/` folder), not through the repository: it returns read models (`JobDetails`, `JobSummary`, `PagedResult<T>`) built from explicit column selections without change tracking, so no entity and no ORM type crosses the boundary (ADR 0003). The Infrastructure implementation is `JobReadStore`.
 - Schema changes: add an EF Core migration in `Infrastructure/Persistence/Migrations` and keep the model and migrations in step (a test fails otherwise). Migrations run in `LeiMa.Runner.Migrator` (ADR 0005), never in the Api. The AppHost starts the migrator first and the Api waits for it to finish. Concurrent migrators are serialised by a PostgreSQL advisory lock held for the whole run (ADR 0006), so the migrator needs a direct connection to PostgreSQL (port 5432 on Azure Database for PostgreSQL Flexible Server), not a connection pooler in transaction mode such as the built-in PgBouncer on port 6432.
 - Planned: lease columns for the queue (ADR 0004).
 
@@ -91,8 +192,8 @@ flowchart LR
 ```
 LeiMa.Runner.slnx
 src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create), no dependencies
-src/LeiMa.Runner.Application     use cases (Jobs/CreateJob and its command and JobDetails records) and ports (interfaces such as Repository/IJobRepository), depends on Domain
-src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, Migrations/), HTTP clients, queue, background service; depends on Application
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs with their commands and read models) and ports (Repository/IJobRepository, ReadStore/IJobReadStore), depends on Domain
+src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), HTTP clients, queue, background service; depends on Application
 src/LeiMa.Runner.Api             endpoints (JobEndpoints), options and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
 tests/LeiMa.Runner.UnitTests         domain rules, no database
@@ -105,7 +206,7 @@ tests/LeiMa.Runner.ArchitectureTests layer dependencies
 # Everything locally (PostgreSQL, the Runner and the Aspire dashboard at http://localhost:15888); needs Docker
 dotnet run --project aspire/LeiMa.AppHost
 
-# Only the Api, without PostgreSQL (health endpoints; POST /jobs needs the database)
+# Only the Api, without PostgreSQL (health endpoints; the job endpoints need the database)
 dotnet run --project services/LeiMa.Runner/src/LeiMa.Runner.Api
 
 dotnet test services/LeiMa.Runner/LeiMa.Runner.slnx
