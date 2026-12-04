@@ -155,3 +155,22 @@ The message names the task (`Task 2: ...`). Placeholders are checked when the jo
 **Cause:** the in-memory test server used by `WebApplicationFactory` does not enforce request body size limits. Kestrel, the real server, does.
 
 **What to do:** do not try to prove the 413 in an integration test. Test what the endpoint declares (its `IRequestSizeLimitMetadata`, as `JobEndpointTests` does) and check the real behaviour by hand: start the Api and post a body over the limit with `curl`; it answers `413` with ProblemDetails.
+
+### My date filter on `GET /jobs` is refused with `query.date_invalid` although the date looks right
+**Cause:** in a URL a `+` means a space, so `updatedFrom=2026-12-01T10:00:00+02:00` reaches the Api as `2026-12-01T10:00:00 02:00`, which is not an ISO 8601 date.
+
+**Fix:** write the offset as `%2B02:00` (`updatedFrom=2026-12-01T10:00:00%2B02:00`), or use UTC with `Z`. HTTP clients that build the query from parameters do this encoding for you. A date without a time is midnight UTC, `From` is included and `To` is excluded.
+
+### `GET /jobs?deletedFrom=...` returns deleted jobs although I did not ask for them
+A range on `deleted` can only match deleted jobs, so `deletedFrom` and `deletedTo` imply `includeDeleted=true`. Live jobs have no deletion time and never match. To list live and deleted jobs together without a range, use `includeDeleted=true`.
+
+### `GET /jobs` with a page number past the end returns 200, not an error
+An empty `items` with the real `totalCount` is the answer, not a failure. A bad number (`page=0`, `page=abc`) is `400` with `query.page_invalid`; the limit of `pageSize` is `Runner:Limits:MaxPageSize`.
+
+### `taskType` and `taskStatus` on `GET /jobs` return fewer jobs than I expected
+Both must hold on the **same task**: `taskType=x&taskStatus=Failed` returns jobs whose task of type `x` failed, not jobs that have an `x` task and, somewhere, a failed task. Use one filter alone for the looser question. A job with several matching tasks is still listed and counted once.
+
+### The Api refuses to start with "Body was inferred but the method does not allow inferred body parameters"
+**Cause:** an endpoint parameter bound with `[AsParameters]` has a property type that ASP.NET Core cannot read from the query string, such as `IReadOnlyList<string>`; it then assumes a request body, which a `GET` cannot have. The Api fails at startup, so every integration test fails at once.
+
+**Fix:** use an array (`string[]`) for repeated query values like `status=A&status=B`. `ListJobsRequest` does this.
