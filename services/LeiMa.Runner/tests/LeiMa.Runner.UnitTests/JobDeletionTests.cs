@@ -35,6 +35,18 @@ public class JobDeletionTests
         Assert.Equal(status, job.Status);
     }
 
+    [Fact]
+    public void Delete_JobThatIsAlreadyDeleted_SucceedsAndKeepsTheFirstDeletionTime()
+    {
+        var job = JobWith(JobStatus.Failed);
+        job.Delete(Now);
+
+        var result = job.Delete(Now.AddHours(3));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(Now, job.DeletedAt);
+    }
+
     [Theory]
     [InlineData(JobStatus.Queued)]
     [InlineData(JobStatus.Running)]

@@ -134,9 +134,17 @@ public sealed class Job
     /// A <c>Queued</c> or <c>Running</c> job cannot be deleted (ADR 0004); it has to be stopped or cancelled first.
     /// </summary>
     /// <param name="now">The deletion time, in UTC.</param>
-    /// <returns>Success, or a conflict error with the code <see cref="NotDeletableCode"/> if the job is queued or running.</returns>
+    /// <returns>
+    /// Success, or a conflict error with the code <see cref="NotDeletableCode"/> if the job is queued or running.
+    /// Deleting a job that is already deleted is a success that changes nothing, so the first deletion time is kept and a retry is safe.
+    /// </returns>
     public Result Delete(DateTimeOffset now)
     {
+        if (DeletedAt is not null)
+        {
+            return Result.Success();
+        }
+
         if (Status is JobStatus.Queued or JobStatus.Running)
         {
             return Error.Conflict(NotDeletableCode, $"A {Status} job cannot be deleted. Stop or cancel it first.");
