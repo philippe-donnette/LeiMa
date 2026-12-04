@@ -19,6 +19,9 @@ public sealed class Job
     /// <summary>The error code for a placeholder that refers to a task that does not run before the task that uses it.</summary>
     public const string PlaceholderReferenceInvalidCode = "task.placeholder_reference_invalid";
 
+    /// <summary>The error code for deleting a job that is queued or running.</summary>
+    public const string NotDeletableCode = "job.not_deletable";
+
     /// <summary>The parameters of a task that was given none: an empty JSON object.</summary>
     private static readonly JsonElement NoParameters = ParseNoParameters();
 
@@ -124,6 +127,23 @@ public sealed class Job
         }
 
         return job;
+    }
+
+    /// <summary>
+    /// Soft deletes the job: it stays in the database, marked with the deletion time, and is hidden from normal queries.
+    /// A <c>Queued</c> or <c>Running</c> job cannot be deleted (ADR 0004); it has to be stopped or cancelled first.
+    /// </summary>
+    /// <param name="now">The deletion time, in UTC.</param>
+    /// <returns>Success, or a conflict error with the code <see cref="NotDeletableCode"/> if the job is queued or running.</returns>
+    public Result Delete(DateTimeOffset now)
+    {
+        if (Status is JobStatus.Queued or JobStatus.Running)
+        {
+            return Error.Conflict(NotDeletableCode, $"A {Status} job cannot be deleted. Stop or cancel it first.");
+        }
+
+        DeletedAt = now;
+        return Result.Success();
     }
 
     /// <summary>Validates a task definition and builds the pending task at <paramref name="position"/>.</summary>
