@@ -27,6 +27,10 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     /// <summary>Gets the time on the fake clock the Api uses, which only moves when the test advances it.</summary>
     public DateTimeOffset Now => _factory.Clock.GetUtcNow();
 
+    /// <summary>Moves the fake clock of the Api forward, so that jobs created next get a later creation time.</summary>
+    /// <param name="time">How far to move the clock.</param>
+    public void Advance(TimeSpan time) => _factory.Clock.Advance(time);
+
     /// <summary>Gets a service from the Api's container, for example to check what configuration produced.</summary>
     /// <typeparam name="T">The service type.</typeparam>
     /// <returns>The service.</returns>
@@ -70,6 +74,15 @@ internal sealed class RunnerApiHost : IAsyncDisposable
                 && endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains(method) == true)
             ?? throw new InvalidOperationException(
                 $"No {method} endpoint for '{route}'. Mapped: {string.Join(", ", endpoints.Select(e => $"'{e.RoutePattern.RawText}'"))}");
+    }
+
+    /// <summary>Runs SQL straight on the database, to set up states the Api cannot reach yet, such as a soft-deleted job.</summary>
+    /// <param name="sql">The SQL statement.</param>
+    /// <returns>A task that completes when the statement has run.</returns>
+    public async Task ExecuteAsync(string sql)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<RunnerDbContext>().Database.ExecuteSqlRawAsync(sql);
     }
 
     /// <summary>Counts the jobs in the database.</summary>

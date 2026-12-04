@@ -28,7 +28,7 @@ public sealed record ListJobsRequest(
     string? IncludeDeleted = null,
     string? Name = null,
     string? Description = null,
-    IReadOnlyList<string>? Status = null,
+    string[]? Status = null,
     string? TaskType = null,
     string? TaskStatus = null,
     string? CreatedFrom = null,

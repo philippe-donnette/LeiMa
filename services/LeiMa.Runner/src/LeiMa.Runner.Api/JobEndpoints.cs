@@ -27,6 +27,16 @@ internal static class JobEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge);
 
+        jobs.MapGet(string.Empty, ListAsync)
+            .AllowAnonymous()
+            .Produces<PagedResult<JobSummary>>()
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        jobs.MapGet("{id}", GetAsync)
+            .AllowAnonymous()
+            .Produces<JobDetails>()
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         return app;
     }
 
@@ -39,5 +49,27 @@ internal static class JobEndpoints
     {
         var result = await createJob.ExecuteAsync(command, cancellationToken);
         return result.ToHttpResult(job => Results.Created($"/jobs/{job.Id}", job));
+    }
+
+    /// <summary>Gets one job with its tasks, including a soft-deleted job: <c>200 OK</c>, or <c>404</c> when no job has the id.</summary>
+    /// <param name="id">The id of the job, from the route.</param>
+    /// <param name="getJob">The use case.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The HTTP result.</returns>
+    private static async Task<IResult> GetAsync(Guid id, GetJob getJob, CancellationToken cancellationToken)
+    {
+        var result = await getJob.ExecuteAsync(id, cancellationToken);
+        return result.ToHttpResult();
+    }
+
+    /// <summary>Lists jobs, newest first, with paging and filters: <c>200 OK</c> with the page, or <c>400</c> with an error code for a wrong value.</summary>
+    /// <param name="request">The query string, as sent.</param>
+    /// <param name="listJobs">The use case.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The HTTP result.</returns>
+    private static async Task<IResult> ListAsync([AsParameters] ListJobsRequest request, ListJobs listJobs, CancellationToken cancellationToken)
+    {
+        var result = await listJobs.ExecuteAsync(request, cancellationToken);
+        return result.ToHttpResult();
     }
 }
