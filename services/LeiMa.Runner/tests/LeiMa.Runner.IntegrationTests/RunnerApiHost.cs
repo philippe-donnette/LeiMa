@@ -27,6 +27,10 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     /// <summary>Gets the time on the fake clock the Api uses, which only moves when the test advances it.</summary>
     public DateTimeOffset Now => _factory.Clock.GetUtcNow();
 
+    /// <summary>Moves the fake clock of the Api forward, so that jobs created next get a later creation time.</summary>
+    /// <param name="time">How far to move the clock.</param>
+    public void Advance(TimeSpan time) => _factory.Clock.Advance(time);
+
     /// <summary>Gets a service from the Api's container, for example to check what configuration produced.</summary>
     /// <typeparam name="T">The service type.</typeparam>
     /// <returns>The service.</returns>

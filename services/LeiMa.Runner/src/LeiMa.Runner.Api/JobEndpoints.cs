@@ -27,6 +27,11 @@ internal static class JobEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge);
 
+        jobs.MapGet(string.Empty, ListAsync)
+            .AllowAnonymous()
+            .Produces<PagedResult<JobSummary>>()
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
         jobs.MapGet("{id}", GetAsync)
             .AllowAnonymous()
             .Produces<JobDetails>()
@@ -54,6 +59,17 @@ internal static class JobEndpoints
     private static async Task<IResult> GetAsync(Guid id, GetJob getJob, CancellationToken cancellationToken)
     {
         var result = await getJob.ExecuteAsync(id, cancellationToken);
+        return result.ToHttpResult();
+    }
+
+    /// <summary>Lists jobs, newest first, with paging and filters: <c>200 OK</c> with the page, or <c>400</c> with an error code for a wrong value.</summary>
+    /// <param name="request">The query string, as sent.</param>
+    /// <param name="listJobs">The use case.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The HTTP result.</returns>
+    private static async Task<IResult> ListAsync([AsParameters] ListJobsRequest request, ListJobs listJobs, CancellationToken cancellationToken)
+    {
+        var result = await listJobs.ExecuteAsync(request, cancellationToken);
         return result.ToHttpResult();
     }
 }
