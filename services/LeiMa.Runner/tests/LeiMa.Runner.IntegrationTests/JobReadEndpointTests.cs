@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using LeiMa.Common.Testing;
+using LeiMa.Runner.Domain;
 using Microsoft.AspNetCore.Authorization;
 
 namespace LeiMa.Runner.IntegrationTests;
@@ -230,6 +231,147 @@ public class JobReadEndpointTests(PostgreSqlFixture postgres)
         Assert.Equal("query.page_size_invalid", sizeProblem.GetProperty("code").GetString());
         Assert.Contains("from 1 to 100", sizeProblem.GetProperty("detail").GetString());
         Assert.Equal("query.include_deleted_invalid", (await ReadAsync(includeDeleted)).GetProperty("code").GetString());
+    }
+
+    /// <summary>Creates a job over HTTP with the given description and one task of each given type.</summary>
+    private static async Task<Guid> CreateWithAsync(RunnerApiHost api, string name, string? description, params string[] taskTypes)
+    {
+        var job = new { name, description, tasks = taskTypes.Select(type => new { taskType = type, parameters = new { } }).ToArray() };
+        using var response = await api.Client.PostAsync("/jobs", JsonContent.Create(job));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        api.Advance(TimeSpan.FromMinutes(1));
+        return (await ReadAsync(response)).GetProperty("id").GetGuid();
+    }
+
+    private static async Task<JsonElement> ListAsync(RunnerApiHost api, string query)
+    {
+        using var response = await api.Client.GetAsync($"/jobs?{query}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await ReadAsync(response);
+    }
+
+    [RequiresDockerFact]
+    public async Task List_NameAndDescription_MatchTextContainedInThemIgnoringCase()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateWithAsync(api, "Nightly Sync", "Copies customers", "t");
+        await CreateWithAsync(api, "Weekly report", "Builds the SYNC summary", "t");
+        await CreateWithAsync(api, "Cleanup", null, "t");
+
+        var byName = await ListAsync(api, "name=sync");
+        var byDescription = await ListAsync(api, "description=sync");
+        var both = await ListAsync(api, "name=sync&description=customers");
+
+        Assert.Equal(["Nightly Sync"], Names(byName));
+        Assert.Equal(["Weekly report"], Names(byDescription));
+        Assert.Equal(["Nightly Sync"], Names(both));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TextFilter_TreatsWildcardCharactersAsOrdinaryText()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateWithAsync(api, "100% sure", null, "t");
+        await CreateWithAsync(api, "1000 sure", null, "t");
+        await CreateWithAsync(api, "a_b", null, "t");
+        await CreateWithAsync(api, "axb", null, "t");
+
+        var percent = await ListAsync(api, $"name={Uri.EscapeDataString("0% s")}");
+        var underscore = await ListAsync(api, "name=a_b");
+
+        Assert.Equal(["100% sure"], Names(percent));
+        Assert.Equal(["a_b"], Names(underscore));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_RepeatedStatusValues_KeepJobsWithAnyOfThemIgnoringCase()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var ids = await CreateManyAsync(api, "queued", "running", "failed");
+        await api.ExecuteAsync($"""UPDATE jobs SET "Status" = 'Running' WHERE "Id" = '{ids[1]}'""");
+        await api.ExecuteAsync($"""UPDATE jobs SET "Status" = 'Failed' WHERE "Id" = '{ids[2]}'""");
+
+        var one = await ListAsync(api, "status=running");
+        var two = await ListAsync(api, "status=Queued&status=FAILED");
+
+        Assert.Equal(["running"], Names(one));
+        Assert.Equal(["failed", "queued"], Names(two));
+        Assert.Equal(2, two.GetProperty("totalCount").GetInt64());
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TaskType_KeepsJobsThatHaveATaskOfThatType()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await CreateWithAsync(api, "list only", null, "provider.list");
+        await CreateWithAsync(api, "both", null, "provider.list", "provider.sync");
+        await CreateWithAsync(api, "sync only", null, "provider.sync");
+
+        var page = await ListAsync(api, "taskType=provider.list");
+
+        Assert.Equal(["both", "list only"], Names(page));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_TaskTypeAndTaskStatus_MustBeOnTheSameTask()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var ids = new[]
+        {
+            await CreateWithAsync(api, "x failed", null, "x", "y"),
+            await CreateWithAsync(api, "y failed", null, "x", "y"),
+        };
+        await api.ExecuteAsync($"""UPDATE job_tasks SET "Status" = 'Failed' WHERE "JobId" = '{ids[0]}' AND "Position" = 1""");
+        await api.ExecuteAsync($"""UPDATE job_tasks SET "Status" = 'Failed' WHERE "JobId" = '{ids[1]}' AND "Position" = 2""");
+
+        var byStatus = await ListAsync(api, "taskStatus=failed");
+        var both = await ListAsync(api, "taskType=x&taskStatus=Failed");
+
+        Assert.Equal(["y failed", "x failed"], Names(byStatus));
+        Assert.Equal(["x failed"], Names(both));
+    }
+
+    [RequiresDockerFact]
+    public async Task List_FilterWithPaging_CountsOnlyTheJobsThatMatch()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        foreach (var name in new[] { "match 1", "other", "match 2", "match 3" })
+        {
+            await CreateWithAsync(api, name, null, "t");
+        }
+
+        var page = await ListAsync(api, "name=match&pageSize=2&page=2");
+
+        Assert.Equal(["match 1"], Names(page));
+        Assert.Equal(3, page.GetProperty("totalCount").GetInt64());
+    }
+
+    [RequiresDockerFact]
+    public async Task List_UnknownStatuses_Return400WithTheErrorCodeAndTheValidValues()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var status = await api.Client.GetAsync("/jobs?status=Queued&status=Sleeping");
+        using var taskStatus = await api.Client.GetAsync("/jobs?taskStatus=Sleeping");
+
+        Assert.Equal(HttpStatusCode.BadRequest, status.StatusCode);
+        var statusProblem = await ReadAsync(status);
+        Assert.Equal("query.status_invalid", statusProblem.GetProperty("code").GetString());
+        var statusDetail = statusProblem.GetProperty("detail").GetString();
+        Assert.Contains("Sleeping", statusDetail);
+        foreach (var name in Enum.GetNames<JobStatus>())
+        {
+            Assert.Contains(name, statusDetail);
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, taskStatus.StatusCode);
+        var taskProblem = await ReadAsync(taskStatus);
+        Assert.Equal("query.task_status_invalid", taskProblem.GetProperty("code").GetString());
+        var taskDetail = taskProblem.GetProperty("detail").GetString();
+        foreach (var name in Enum.GetNames<JobTaskStatus>())
+        {
+            Assert.Contains(name, taskDetail);
+        }
     }
 
     [RequiresDockerFact]
