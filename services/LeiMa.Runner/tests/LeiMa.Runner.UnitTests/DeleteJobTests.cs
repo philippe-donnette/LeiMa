@@ -206,6 +206,63 @@ public class DeleteJobTests
         Assert.Equal($"Removed job {job.Id} for good", record.Message);
     }
 
+    private Task<Result> ExecuteAsync(Guid id, string? hard) =>
+        new DeleteJob(_repository, _clock, _logger).ExecuteAsync(id, hard, CancellationToken.None);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("false")]
+    [InlineData(" FALSE ")]
+    public async Task ExecuteText_MissingBlankOrFalse_SoftDeletes(string? hard)
+    {
+        var job = StoredJob(JobStatus.Failed);
+
+        var result = await ExecuteAsync(job.Id, hard);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(Now, job.DeletedAt);
+        Assert.Empty(_repository.Removed);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData(" True ")]
+    [InlineData("TRUE")]
+    public async Task ExecuteText_TrueIgnoringCaseAndSpaces_RemovesTheSoftDeletedJob(string hard)
+    {
+        var job = StoredJob(JobStatus.Failed);
+        await ExecuteAsync(job.Id);
+
+        var result = await ExecuteAsync(job.Id, hard);
+
+        Assert.True(result.IsSuccess);
+        Assert.Same(job, Assert.Single(_repository.Removed));
+    }
+
+    [Theory]
+    [InlineData("yes")]
+    [InlineData("1")]
+    [InlineData("tru")]
+    [InlineData("true,false")]
+    public async Task ExecuteText_AnythingElse_IsRefusedAsAValidationErrorAndNothingHappens(string hard)
+    {
+        var job = StoredJob(JobStatus.Failed);
+
+        var result = await ExecuteAsync(job.Id, hard);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(DeleteJob.HardInvalidCode, result.Error.Code);
+        Assert.Equal(ErrorType.Validation, result.Error.Type);
+        Assert.Null(job.DeletedAt);
+        Assert.Empty(_repository.Removed);
+        Assert.Equal(0, _repository.SaveCount);
+        Assert.Equal("hard must be true or false.", result.Error.Message);
+        var record = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Equal($"Job {job.Id} was not deleted: query.hard_invalid", record.Message);
+    }
+
     /// <summary>A clock that shows the time the test sets.</summary>
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
     {
