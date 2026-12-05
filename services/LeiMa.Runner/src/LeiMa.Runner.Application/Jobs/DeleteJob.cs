@@ -11,6 +11,9 @@ namespace LeiMa.Runner.Application.Jobs;
 /// </summary>
 public sealed partial class DeleteJob
 {
+    /// <summary>The error code for a <c>hard</c> value that is not <c>true</c> or <c>false</c>.</summary>
+    public const string HardInvalidCode = "query.hard_invalid";
+
     /// <summary>The error code for a hard delete of a job that was not soft deleted first.</summary>
     public const string NotSoftDeletedCode = "job.not_soft_deleted";
 
@@ -32,6 +35,27 @@ public sealed partial class DeleteJob
         _jobs = jobs;
         _clock = clock;
         _logger = logger;
+    }
+
+    /// <summary>Deletes the job like <see cref="ExecuteAsync(Guid, bool, CancellationToken)"/>, reading <c>hard</c> from the query string as the client sent it.</summary>
+    /// <param name="id">The id of the job.</param>
+    /// <param name="hard"><c>true</c> or <c>false</c>, ignoring case and surrounding spaces; missing or blank means <c>false</c>.</param>
+    /// <param name="cancellationToken">Cancels the load and the save.</param>
+    /// <returns>The result of the delete, or <c>query.hard_invalid</c> if <paramref name="hard"/> is anything else.</returns>
+    public Task<Result> ExecuteAsync(Guid id, string? hard, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(hard))
+        {
+            return ExecuteAsync(id, false, cancellationToken);
+        }
+
+        if (!bool.TryParse(hard.Trim(), out var value))
+        {
+            LogRefused(id, HardInvalidCode);
+            return Task.FromResult<Result>(Error.Validation(HardInvalidCode, "hard must be true or false."));
+        }
+
+        return ExecuteAsync(id, value, cancellationToken);
     }
 
     /// <summary>

@@ -123,6 +123,98 @@ public class JobDeleteEndpointTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task DeleteHard_SoftDeletedJob_Returns204AndTheJobIsGoneForGoodWhileOthersStay()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var removed = await api.CreateJobAsync("removed");
+        var kept = await api.CreateJobAsync("kept");
+        await SetStatusAsync(api, removed, JobStatus.Failed);
+        await api.Client.DeleteAsync($"/jobs/{removed}");
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{removed}?hard=true");
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        using var gone = await api.Client.GetAsync($"/jobs/{removed}");
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
+        var list = await ReadAsync(await api.Client.GetAsync("/jobs?includeDeleted=true"));
+        Assert.Equal(1, list.GetProperty("totalCount").GetInt64());
+        Assert.Equal(kept, list.GetProperty("items")[0].GetProperty("id").GetGuid());
+        Assert.Equal(1, await api.CountJobsAsync());
+    }
+
+    [RequiresDockerFact]
+    public async Task DeleteHard_ValueIgnoresCaseAndSpaces()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var id = await api.CreateJobAsync();
+        await SetStatusAsync(api, id, JobStatus.Cancelled);
+        await api.Client.DeleteAsync($"/jobs/{id}");
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{id}?hard=%20TRUE%20");
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(0, await api.CountJobsAsync());
+    }
+
+    [RequiresDockerFact]
+    public async Task DeleteHard_LiveJob_Returns409WithTheErrorCodeAndTheJobStays()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var id = await api.CreateJobAsync();
+        await SetStatusAsync(api, id, JobStatus.Failed);
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{id}?hard=true");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await ReadAsync(response);
+        Assert.Equal("job.not_soft_deleted", problem.GetProperty("code").GetString());
+        Assert.Contains("hard=true", problem.GetProperty("detail").GetString());
+        Assert.Equal(1, await api.CountJobsAsync());
+        var job = await ReadAsync(await api.Client.GetAsync($"/jobs/{id}"));
+        Assert.Equal(JsonValueKind.Null, job.GetProperty("deletedAt").ValueKind);
+    }
+
+    [RequiresDockerFact]
+    public async Task DeleteHard_False_SoftDeletesLikeNoParameter()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var id = await api.CreateJobAsync();
+        await SetStatusAsync(api, id, JobStatus.Succeeded);
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{id}?hard=false");
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var job = await ReadAsync(await api.Client.GetAsync($"/jobs/{id}"));
+        Assert.Equal(api.Now, job.GetProperty("deletedAt").GetDateTimeOffset());
+    }
+
+    [RequiresDockerFact]
+    public async Task DeleteHard_UnknownJob_Returns404()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{Guid.NewGuid()}?hard=true");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("job.not_found", (await ReadAsync(response)).GetProperty("code").GetString());
+    }
+
+    [RequiresDockerFact]
+    public async Task DeleteHard_WrongValue_Returns400WithTheErrorCodeAndNothingChanges()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var id = await api.CreateJobAsync();
+        await SetStatusAsync(api, id, JobStatus.Failed);
+
+        using var response = await api.Client.DeleteAsync($"/jobs/{id}?hard=maybe");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("query.hard_invalid", (await ReadAsync(response)).GetProperty("code").GetString());
+        var job = await ReadAsync(await api.Client.GetAsync($"/jobs/{id}"));
+        Assert.Equal(JsonValueKind.Null, job.GetProperty("deletedAt").ValueKind);
+    }
+
+    [RequiresDockerFact]
     public async Task Delete_IsAnonymousForNow()
     {
         await using var api = await RunnerApiHost.CreateAsync(postgres);
