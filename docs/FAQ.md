@@ -174,3 +174,14 @@ Both must hold on the **same task**: `taskType=x&taskStatus=Failed` returns jobs
 **Cause:** an endpoint parameter bound with `[AsParameters]` has a property type that ASP.NET Core cannot read from the query string, such as `IReadOnlyList<string>`; it then assumes a request body, which a `GET` cannot have. The Api fails at startup, so every integration test fails at once.
 
 **Fix:** use an array (`string[]`) for repeated query values like `status=A&status=B`. `ListJobsRequest` does this.
+
+### `DELETE /jobs/{id}` is refused with `job.not_deletable`
+**Cause:** the job is `Queued` or `Running`. ADR 0004 does not allow deleting a job that is waiting for a worker or being executed, because a worker may claim or run it at any moment.
+
+**Fix:** stop the job, or cancel it if it has not started, and delete it once it is `Stopped`, `Cancelled`, `Failed` or `Succeeded`. Stop and cancel come with story #52; until then a queued job cannot be removed through the API. Allowing the delete of a queued job that no worker has picked up would change ADR 0004, so it needs a new ADR first.
+
+### `DELETE /jobs/{id}?hard=true` is refused with `job.not_soft_deleted`
+A job is removed for good only in a second, deliberate step: call `DELETE /jobs/{id}` first (it only marks the job as deleted and keeps its data), then `DELETE /jobs/{id}?hard=true`. This also protects against a mistyped `hard=true` on a live job. A hard delete removes the job and its tasks and cannot be undone; there is no restore.
+
+### A delete returns `409` with `job.concurrency_conflict`
+Someone changed the job between the moment the Api loaded it and the moment it saved the delete, for example a worker that claimed it. Nothing was deleted. Call the endpoint again: the job is loaded in its new state, so a job that is now `Running` is refused with `job.not_deletable`, and one that is still deletable is deleted. Deleting a job that is already soft-deleted is `204` and changes nothing, so repeating the call is always safe.
