@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence, job creation and reading (Stories #36, #41, #42 and #43). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}` and `GET /jobs` exist; the other job features (update, delete, queue, execution, control, authorization) are in the backlog (stories #44 to #54).
+**State:** skeleton, persistence, job creation, reading and deleting (Stories #36, #41, #42, #43 and #45). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs` and `DELETE /jobs/{id}` exist; the other job features (update, queue, execution, control, authorization) are in the backlog (stories #44 and #46 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -10,8 +10,8 @@ Runs jobs made of ordered tasks against external provider APIs and keeps their s
 - Does not own provider credentials or user identity: tokens come from LeiMa.Identity.Api (not built yet) through `ITokenProvider`.
 
 ## Public API / events
-- Now: `/health/live` and `/health/ready` (anonymous), `POST /jobs`, `GET /jobs/{id}` and `GET /jobs`. Unknown routes return a ProblemDetails response.
-- Planned: update, delete (soft and hard), stop, cancel and restart for jobs. No events yet.
+- Now: `/health/live` and `/health/ready` (anonymous), `POST /jobs`, `GET /jobs/{id}`, `GET /jobs` and `DELETE /jobs/{id}`. Unknown routes return a ProblemDetails response.
+- Planned: update, stop, cancel and restart for jobs. No events yet.
 - **Authorization:** the job endpoints are anonymous until story #54 (there is no identity service yet). This is a deliberate exception to "authorization on every endpoint"; do not expose the Runner beyond local development before #54.
 
 ### POST /jobs
@@ -152,6 +152,31 @@ flowchart LR
     E -->|"200 PagedResult, or 400 query.*"| C
 ```
 
+### DELETE /jobs/{id}
+Deletes a job in two steps, so that a permanent delete is always deliberate. The response is `204 No Content` with no body.
+- **Soft delete** (`DELETE /jobs/{id}`, or `hard=false`): sets `deletedAt` to now and moves `updatedAt`. The job and its tasks stay in the database: the job is left out of `GET /jobs` unless `includeDeleted=true`, and `GET /jobs/{id}` still returns it. Deleting a job that is already soft-deleted is `204` and changes nothing (`deletedAt` keeps its first value), so a retry is safe.
+- **Hard delete** (`DELETE /jobs/{id}?hard=true`): removes the job and its tasks for good (the foreign key cascades), and only works on a job that was soft-deleted first. `GET /jobs/{id}` is `404` afterwards. There is no restore.
+- Only a job that is `Stopped`, `Succeeded`, `Failed` or `Cancelled` can be deleted. A `Queued` or `Running` job is refused (ADR 0004): stop it, or cancel it if it has not started (#52, not built yet), then delete it.
+- `hard` is `true` or `false`, ignoring case and spaces; missing or blank means `false`.
+
+| Code | Response | Refused when |
+|---|---|---|
+| `job.not_found` | `404` | no job has the id |
+| `job.not_deletable` | `409` | the job is `Queued` or `Running` |
+| `job.not_soft_deleted` | `409` | `hard=true` on a job that was not soft-deleted |
+| `job.concurrency_conflict` | `409` | someone changed the job after it was loaded, for example a worker that claimed it; nothing is changed, so retry |
+| `query.hard_invalid` | `400` | `hard` is not `true` or `false`; the message does not repeat the value |
+
+An id that is not a GUID is `400` from ASP.NET Core, without a `code`. The log has job ids and error codes only.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Live: POST /jobs
+    Live --> SoftDeleted: DELETE, if not Queued or Running
+    SoftDeleted --> SoftDeleted: DELETE again, no change
+    SoftDeleted --> [*]: DELETE with hard=true
+```
+
 ### Placeholders
 A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
 
@@ -170,7 +195,7 @@ The first two become `JobLimits`, which the domain applies; `MaxPageSize` become
 ## Data
 - PostgreSQL, database `runner` (one database per service), connection string name `runner`.
 - Tables: `jobs` (name, description, status, soft-delete time) and `job_tasks` (job, `Position`, task type, `Parameters` and `Output` as `jsonb`, timeout, status, `Run`, `ExecutionId`, error code and message). Statuses are stored as text. Both tables have `CreatedAt` / `UpdatedAt` (UTC `timestamptz`, filled from `TimeProvider`) and the `xmin` concurrency token. `(JobId, Position)` is unique.
-- Access goes through `IJobRepository` (Application, `Repository/` folder): `Add`, `GetAsync` (the job with its tasks ordered by `Position`, ordered explicitly in the query) and `SaveChangesAsync`, which returns the conflict error `job.concurrency_conflict` (HTTP 409) when someone else changed the job after it was loaded. The change tracker is the unit of work: one scope, one `SaveChangesAsync`.
+- Access goes through `IJobRepository` (Application, `Repository/` folder): `Add`, `GetAsync` (the job with its tasks ordered by `Position`, ordered explicitly in the query), `Remove` (the job and its tasks, by the cascade) and `SaveChangesAsync`, which returns the conflict error `job.concurrency_conflict` (HTTP 409) when someone else changed the job after it was loaded. The change tracker is the unit of work: one scope, one `SaveChangesAsync`.
 - Reads go through `IJobReadStore` (Application, `ReadStore/` folder), not through the repository: it returns read models (`JobDetails`, `JobSummary`, `PagedResult<T>`) built from explicit column selections without change tracking, so no entity and no ORM type crosses the boundary (ADR 0003). The Infrastructure implementation is `JobReadStore`.
 - Schema changes: add an EF Core migration in `Infrastructure/Persistence/Migrations` and keep the model and migrations in step (a test fails otherwise). Migrations run in `LeiMa.Runner.Migrator` (ADR 0005), never in the Api. The AppHost starts the migrator first and the Api waits for it to finish. Concurrent migrators are serialised by a PostgreSQL advisory lock held for the whole run (ADR 0006), so the migrator needs a direct connection to PostgreSQL (port 5432 on Azure Database for PostgreSQL Flexible Server), not a connection pooler in transaction mode such as the built-in PgBouncer on port 6432.
 - Planned: lease columns for the queue (ADR 0004).
@@ -191,8 +216,8 @@ flowchart LR
 ## Project layout
 ```
 LeiMa.Runner.slnx
-src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create), no dependencies
-src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs with their commands and read models) and ports (Repository/IJobRepository, ReadStore/IJobReadStore), depends on Domain
+src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models) and ports (Repository/IJobRepository, ReadStore/IJobReadStore), depends on Domain
 src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), HTTP clients, queue, background service; depends on Application
 src/LeiMa.Runner.Api             endpoints (JobEndpoints), options and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
