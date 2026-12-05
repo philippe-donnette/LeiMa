@@ -37,6 +37,12 @@ internal static class JobEndpoints
             .Produces<JobDetails>()
             .ProducesProblem(StatusCodes.Status404NotFound);
 
+        jobs.MapDelete("{id}", DeleteAsync)
+            .AllowAnonymous()
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
+
         return app;
     }
 
@@ -59,6 +65,20 @@ internal static class JobEndpoints
     private static async Task<IResult> GetAsync(Guid id, GetJob getJob, CancellationToken cancellationToken)
     {
         var result = await getJob.ExecuteAsync(id, cancellationToken);
+        return result.ToHttpResult();
+    }
+
+    /// <summary>
+    /// Soft deletes a job: <c>204 No Content</c> (also for a job that is already deleted), <c>404</c> when no job has the id,
+    /// or <c>409</c> when the job is queued or running, or was changed while it was being deleted.
+    /// </summary>
+    /// <param name="id">The id of the job, from the route.</param>
+    /// <param name="deleteJob">The use case.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The HTTP result.</returns>
+    private static async Task<IResult> DeleteAsync(Guid id, DeleteJob deleteJob, CancellationToken cancellationToken)
+    {
+        var result = await deleteJob.ExecuteAsync(id, hard: false, cancellationToken);
         return result.ToHttpResult();
     }
 

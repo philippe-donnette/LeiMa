@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text.Json;
 using LeiMa.Common.Testing;
 using LeiMa.Runner.Application.Repository;
 using LeiMa.Runner.Domain;
@@ -83,6 +85,21 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<RunnerDbContext>().Database.ExecuteSqlRawAsync(sql);
+    }
+
+    /// <summary>Creates a job with two tasks through <c>POST /jobs</c>.</summary>
+    /// <param name="name">The name of the job.</param>
+    /// <returns>The id of the new job.</returns>
+    public async Task<Guid> CreateJobAsync(string name = "Nightly sync")
+    {
+        var job = new
+        {
+            name,
+            tasks = new[] { new { taskType = "provider.list" }, new { taskType = "provider.sync" } },
+        };
+        using var response = await Client.PostAsJsonAsync("/jobs", job);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
     }
 
     /// <summary>Counts the jobs in the database.</summary>
