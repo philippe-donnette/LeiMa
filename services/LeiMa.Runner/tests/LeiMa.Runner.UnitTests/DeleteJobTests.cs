@@ -30,8 +30,8 @@ public class DeleteJobTests
         return job;
     }
 
-    private Task<Result> ExecuteAsync(Guid id, CancellationToken cancellationToken = default) =>
-        new DeleteJob(_repository, _clock, _logger).ExecuteAsync(id, cancellationToken);
+    private Task<Result> ExecuteAsync(Guid id, CancellationToken cancellationToken = default, bool hard = false) =>
+        new DeleteJob(_repository, _clock, _logger).ExecuteAsync(id, hard, cancellationToken);
 
     [Fact]
     public async Task Execute_FailedJob_IsMarkedDeletedAtTheCurrentTimeAndSaved()
@@ -130,6 +130,84 @@ public class DeleteJobTests
 
         var record = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal($"Job {job.Id} was not deleted: job.not_deletable", record.Message);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_SoftDeletedJob_IsRemovedAndSaved()
+    {
+        var job = StoredJob(JobStatus.Failed);
+        await ExecuteAsync(job.Id);
+
+        var result = await ExecuteAsync(job.Id, hard: true);
+
+        Assert.True(result.IsSuccess);
+        Assert.Same(job, Assert.Single(_repository.Removed));
+        Assert.Equal(2, _repository.SaveCount);
+        Assert.Empty(_repository.Added);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_LiveJob_IsRefusedWithAConflictAndKept()
+    {
+        var job = StoredJob(JobStatus.Failed);
+
+        var result = await ExecuteAsync(job.Id, hard: true);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(DeleteJob.NotSoftDeletedCode, result.Error.Code);
+        Assert.Equal(ErrorType.Conflict, result.Error.Type);
+        Assert.Contains("hard=true", result.Error.Message);
+        Assert.Empty(_repository.Removed);
+        Assert.Equal(0, _repository.SaveCount);
+        Assert.Null(job.DeletedAt);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_QueuedJob_IsRefusedAsNotSoftDeleted()
+    {
+        var job = StoredJob(JobStatus.Queued);
+
+        var result = await ExecuteAsync(job.Id, hard: true);
+
+        Assert.Equal(DeleteJob.NotSoftDeletedCode, result.Error.Code);
+        Assert.Empty(_repository.Removed);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_UnknownJob_ReturnsNotFound()
+    {
+        var result = await ExecuteAsync(Guid.NewGuid(), hard: true);
+
+        Assert.Equal("job.not_found", result.Error.Code);
+        Assert.Equal(ErrorType.NotFound, result.Error.Type);
+        Assert.Equal(0, _repository.SaveCount);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_SaveLosesToAnotherWriter_ReturnsTheConcurrencyConflict()
+    {
+        var job = StoredJob(JobStatus.Stopped);
+        await ExecuteAsync(job.Id);
+        _repository.SaveResult = Error.Conflict(IJobRepository.ConcurrencyConflictCode, "changed by someone else");
+
+        var result = await ExecuteAsync(job.Id, hard: true);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(IJobRepository.ConcurrencyConflictCode, result.Error.Code);
+    }
+
+    [Fact]
+    public async Task ExecuteHard_RemovedJob_LogsTheIdOnly()
+    {
+        var job = StoredJob(JobStatus.Succeeded);
+        await ExecuteAsync(job.Id);
+        _logger.Collector.Clear();
+
+        await ExecuteAsync(job.Id, hard: true);
+
+        var record = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Equal(LogLevel.Information, record.Level);
+        Assert.Equal($"Removed job {job.Id} for good", record.Message);
     }
 
     /// <summary>A clock that shows the time the test sets.</summary>

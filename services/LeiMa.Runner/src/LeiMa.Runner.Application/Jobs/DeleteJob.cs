@@ -5,11 +5,15 @@ using Microsoft.Extensions.Logging;
 namespace LeiMa.Runner.Application.Jobs;
 
 /// <summary>
-/// Soft deletes a job: it is marked with the deletion time and hidden from normal queries, but stays in the database.
+/// Deletes a job. A soft delete marks it with the deletion time and hides it from normal queries, but it stays in the database;
+/// a hard delete removes the job and its tasks for good, and is only allowed once the job has been soft deleted.
 /// A <c>Queued</c> or <c>Running</c> job cannot be deleted (ADR 0004). The log has job ids and error codes only.
 /// </summary>
 public sealed partial class DeleteJob
 {
+    /// <summary>The error code for a hard delete of a job that was not soft deleted first.</summary>
+    public const string NotSoftDeletedCode = "job.not_soft_deleted";
+
     /// <summary>Where the job is loaded and saved.</summary>
     private readonly IJobRepository _jobs;
 
@@ -30,14 +34,19 @@ public sealed partial class DeleteJob
         _logger = logger;
     }
 
-    /// <summary>Soft deletes the job. Deleting a job that is already deleted succeeds and changes nothing.</summary>
+    /// <summary>
+    /// Deletes the job. A soft delete of a job that is already soft deleted succeeds and changes nothing.
+    /// A hard delete removes the job and its tasks, and only works on a job that was soft deleted before.
+    /// </summary>
     /// <param name="id">The id of the job.</param>
+    /// <param name="hard"><see langword="true"/> to remove the job for good, <see langword="false"/> to soft delete it.</param>
     /// <param name="cancellationToken">Cancels the load and the save.</param>
     /// <returns>
     /// Success; or <c>job.not_found</c>; or <c>job.not_deletable</c> for a queued or running job;
+    /// or <c>job.not_soft_deleted</c> for a hard delete of a job that is not soft deleted;
     /// or <c>job.concurrency_conflict</c> if someone changed the job after it was loaded, such as a worker that claimed it.
     /// </returns>
-    public async Task<Result> ExecuteAsync(Guid id, CancellationToken cancellationToken)
+    public async Task<Result> ExecuteAsync(Guid id, bool hard, CancellationToken cancellationToken)
     {
         var job = await _jobs.GetAsync(id, cancellationToken);
         if (job is null)
@@ -46,11 +55,24 @@ public sealed partial class DeleteJob
             return Error.NotFound(GetJob.NotFoundCode, "No job has that id.");
         }
 
-        var deleted = job.Delete(_clock.GetUtcNow());
-        if (deleted.IsFailure)
+        if (hard)
         {
-            LogRefused(id, deleted.Error.Code);
-            return deleted;
+            if (job.DeletedAt is null)
+            {
+                LogRefused(id, NotSoftDeletedCode);
+                return Error.Conflict(NotSoftDeletedCode, "A job is only removed for good after it was deleted. Delete it first, then delete it again with hard=true.");
+            }
+
+            _jobs.Remove(job);
+        }
+        else
+        {
+            var deleted = job.Delete(_clock.GetUtcNow());
+            if (deleted.IsFailure)
+            {
+                LogRefused(id, deleted.Error.Code);
+                return deleted;
+            }
         }
 
         var saved = await _jobs.SaveChangesAsync(cancellationToken);
@@ -60,7 +82,15 @@ public sealed partial class DeleteJob
             return saved;
         }
 
-        LogDeleted(id);
+        if (hard)
+        {
+            LogRemoved(id);
+        }
+        else
+        {
+            LogDeleted(id);
+        }
+
         return Result.Success();
     }
 
@@ -68,6 +98,11 @@ public sealed partial class DeleteJob
     /// <param name="jobId">The id of the job.</param>
     [LoggerMessage(Level = LogLevel.Information, Message = "Deleted job {JobId}")]
     private partial void LogDeleted(Guid jobId);
+
+    /// <summary>Logs that a job and its tasks were removed for good.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Removed job {JobId} for good")]
+    private partial void LogRemoved(Guid jobId);
 
     /// <summary>Logs that a job was not deleted.</summary>
     /// <param name="jobId">The id of the job.</param>
