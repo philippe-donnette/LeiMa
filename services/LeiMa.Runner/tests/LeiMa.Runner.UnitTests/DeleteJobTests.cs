@@ -146,10 +146,16 @@ public class DeleteJobTests
         Assert.Empty(_repository.Added);
     }
 
-    [Fact]
-    public async Task ExecuteHard_LiveJob_IsRefusedWithAConflictAndKept()
+    [Theory]
+    [InlineData(JobStatus.Queued)]
+    [InlineData(JobStatus.Running)]
+    [InlineData(JobStatus.Stopped)]
+    [InlineData(JobStatus.Succeeded)]
+    [InlineData(JobStatus.Failed)]
+    [InlineData(JobStatus.Cancelled)]
+    public async Task ExecuteHard_LiveJob_IsRefusedWithAConflictAndKept(JobStatus status)
     {
-        var job = StoredJob(JobStatus.Failed);
+        var job = StoredJob(status);
 
         var result = await ExecuteAsync(job.Id, hard: true);
 
@@ -160,17 +166,7 @@ public class DeleteJobTests
         Assert.Empty(_repository.Removed);
         Assert.Equal(0, _repository.SaveCount);
         Assert.Null(job.DeletedAt);
-    }
-
-    [Fact]
-    public async Task ExecuteHard_QueuedJob_IsRefusedAsNotSoftDeleted()
-    {
-        var job = StoredJob(JobStatus.Queued);
-
-        var result = await ExecuteAsync(job.Id, hard: true);
-
-        Assert.Equal(DeleteJob.NotSoftDeletedCode, result.Error.Code);
-        Assert.Empty(_repository.Removed);
+        Assert.Equal(status, job.Status);
     }
 
     [Fact]
