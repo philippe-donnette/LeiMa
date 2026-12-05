@@ -14,6 +14,7 @@ builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<R
 builder.Services.AddScoped<CreateJob>();
 builder.Services.AddScoped<GetJob>();
 builder.Services.AddScoped<ListJobs>();
+builder.Services.AddScoped<DeleteJob>();
 
 var app = builder.Build();
 

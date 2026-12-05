@@ -234,28 +234,4 @@ public class CreateJobTests
     {
         await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, JobLimits.Default, _logger).ExecuteAsync(null!, CancellationToken.None));
     }
-
-    /// <summary>Keeps the jobs in memory and counts what the use case does with them.</summary>
-    private sealed class FakeJobRepository : IJobRepository
-    {
-        public List<Job> Added { get; } = [];
-
-        public int SaveCount { get; private set; }
-
-        public CancellationToken LastToken { get; private set; }
-
-        public Result SaveResult { get; set; } = Result.Success();
-
-        public void Add(Job job) => Added.Add(job);
-
-        public Task<Job?> GetAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(Added.FirstOrDefault(job => job.Id == id));
-
-        public Task<Result> SaveChangesAsync(CancellationToken cancellationToken)
-        {
-            SaveCount++;
-            LastToken = cancellationToken;
-            return Task.FromResult(SaveResult);
-        }
-    }
 }
