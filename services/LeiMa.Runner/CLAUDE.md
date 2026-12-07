@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence, job creation, reading and deleting (Stories #36, #41, #42, #43 and #45). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs` and `DELETE /jobs/{id}` exist; the other job features (update, queue, execution, control, authorization) are in the backlog (stories #44 and #46 to #54).
+**State:** skeleton, persistence, job creation, reading, deleting and task types (Stories #36, #41, #42, #43, #45 and #46). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}` and the configured task types (`ITaskProvider`) exist; the other job features (update, execution, control, authorization) are in the backlog (stories #44 and #47 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -29,7 +29,7 @@ Creates a queued job. Request:
 - Positions are the order of `tasks` (1 to n). `parameters` is optional (stored as `{}`) and must be a JSON object; `timeoutSeconds` is optional (the task type's default applies, ADR 0004). Names are at most 200 characters, descriptions 2000, task types 100.
 - Success: `201 Created`, header `Location: /jobs/{id}` and the job, in the same shape as `GET /jobs/{id}` (below): status `Queued`, task statuses `Pending`, placeholders as sent.
 - Refused requests return ProblemDetails with the `code` extension and store nothing: `400` for the rules below, `413` for a body over the limit, `415` for a body that is not JSON. Malformed JSON and an empty body are `400`.
-- Any non-empty task type is accepted; unknown types are only rejected once the task provider exists (#46).
+- Every task type must be configured (see [Task types](#task-types-configuration)): the first task whose type is not is refused. The type is compared after trimming, exactly and case-sensitively, so `Provider.List` is not `provider.list`.
 
 | Code | Refused when |
 |---|---|
@@ -37,6 +37,7 @@ Creates a queued job. Request:
 | `job.tasks_required`, `job.too_many_tasks` | there are no tasks, or more than `MaxTasksPerJob` |
 | `task.required` | an item of `tasks` is `null` |
 | `task.type_required`, `task.type_too_long` | the task type is missing or too long |
+| `task.type_unknown` | the task type is not configured (also when no task types are configured at all); the message names the task and the type, cut at 100 characters |
 | `task.parameters_invalid` | `parameters` is not a JSON object (a string, number, `true` or an array) |
 | `task.timeout_invalid`, `task.timeout_too_long` | the timeout is zero or negative, or above `MaxTaskTimeoutSeconds` |
 | `task.placeholder_invalid` | a placeholder is not well formed |
@@ -49,6 +50,7 @@ flowchart LR
     C["Client"] -->|"POST /jobs"| E["JobEndpoints<br/>(Api)"]
     E --> U["CreateJob<br/>(Application)"]
     U -->|"Job.Create validates"| D["Job, JobLimits<br/>(Domain)"]
+    U -->|"GetAsync per task type"| T["ITaskProvider<br/>(configured task types)"]
     U -->|"Add, SaveChangesAsync"| R["IJobRepository<br/>(PostgreSQL)"]
     E -->|"201 or ProblemDetails"| C
 ```
@@ -180,6 +182,47 @@ stateDiagram-v2
 ### Placeholders
 A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
 
+### Task types (configuration)
+A task type says which provider API runs a task. The types are a list in `Runner:TaskTypes`, read once at startup (changing them needs a restart; live reload comes with #53). A list of objects, so that it also works with environment variables (`Runner__TaskTypes__0__Type`).
+```json
+{
+  "Runner": {
+    "TaskTypes": [
+      {
+        "Type": "provider.sync",
+        "ActionUrl": "https://provider.example.com/tasks/sync",
+        "StatusUrl": "https://provider.example.com/tasks/{executionId}",
+        "PollingIntervalSeconds": 2,
+        "DefaultTimeoutSeconds": 600
+      }
+    ]
+  }
+}
+```
+
+| Key | Required | Rule |
+|---|---|---|
+| `Type` | yes | the name used in a job's tasks; at most 100 characters, no spaces at the start or end, unique (compared case-sensitively) |
+| `ActionUrl` | yes | absolute `http` or `https` URL, without credentials |
+| `StatusUrl` | yes | like `ActionUrl`, and it contains `{executionId}`, where the execution id goes (escaped, so it cannot change the URL) |
+| `PollingIntervalSeconds` | no | at least 1; `5` if missing |
+| `DefaultTimeoutSeconds` | no | from 1 to `MaxTaskTimeoutSeconds`; if missing, `3600` or `MaxTaskTimeoutSeconds` when that is lower. A task's own `timeoutSeconds` wins (ADR 0004) |
+
+- **Checked at startup:** a wrong entry stops the service with a message that names the entry by position and type, for example `Runner:TaskTypes:1 ('provider.sync'): ActionUrl is required.` The first wrong entry is reported. The messages and logs never contain the configured URLs; tokens are never configured (they come from `ITokenProvider`).
+- **No types configured is valid:** the service starts, but every type is unknown, so `POST /jobs` refuses every job with `task.type_unknown`.
+- **Jobs already stored** keep their tasks even if a type is later removed from the configuration; only creation checks the types.
+- **Development:** `appsettings.Development.json` in the Api has two sample types (`sample.list`, `sample.sync`) on the placeholder host `provider.example.com`. They do not exist as real providers.
+- **In code:** `ITaskProvider.GetAsync(type)` (Application, `TaskTypes/` folder) returns a `TaskTypeDefinition` (action URL, status URL template, polling interval, default timeout) or the not-found error `task.type_unknown`. `TaskTypeCatalog` checks the entries and is the configuration-based implementation; the Api's `TaskTypesOptions` binds the list and validates it on start.
+
+```mermaid
+flowchart LR
+    C["Runner:TaskTypes<br/>(configuration)"] -->|"bound at startup"| O["TaskTypesOptions<br/>(Api)"]
+    O -->|"checked by"| K["TaskTypeCatalog<br/>(Application)"]
+    K -->|"implements"| P["ITaskProvider"]
+    P -->|"unknown type: task.type_unknown"| U["CreateJob"]
+    P -->|"definition (later)"| X["task execution (#48)"]
+```
+
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
 
@@ -217,9 +260,9 @@ flowchart LR
 ```
 LeiMa.Runner.slnx
 src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
-src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models) and ports (Repository/IJobRepository, ReadStore/IJobReadStore), depends on Domain
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), depends on Domain
 src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), HTTP clients, queue, background service; depends on Application
-src/LeiMa.Runner.Api             endpoints (JobEndpoints), options and composition root; depends on Application and Infrastructure
+src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions) and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
 tests/LeiMa.Runner.UnitTests         domain rules, no database
 tests/LeiMa.Runner.IntegrationTests  repository, migrations and the HTTP endpoints against a real PostgreSQL container (needs Docker)
@@ -247,7 +290,7 @@ Restoring needs `LEIMA_NUGET_OWNER` and `LEIMA_NUGET_TOKEN` (see [LeiMa.Common](
 - Every code element, public or not, needs an XML documentation comment (`GenerateDocumentationFile` plus StyleCop rule SA1600 only, in `src`); the build fails without it.
 - References point inward only. Domain and Application must not use an ORM, ASP.NET Core or a cloud SDK; the architecture tests enforce this. Persistence and cloud access go behind ports in Application (ADR 0003).
 - Keep it light: no mediator library, no generic repositories, no separate persistence model (ADR 0003). The Api binds straight to the Application command records and returns `JobDetails`, so there are no copy records in the Api.
-- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock.
+- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock. `RunnerApiHost.CreateAsync` configures placeholder task types for the ones the tests use (`a`, `b`, `c`, `t`, `x`, `y` and `provider.*`); `CreateWithoutTaskTypesAsync` starts the Api with none.
 - Never log or echo request data (names, descriptions, parameters); log ids, counts and error codes (see `CreateJob`).
 - A task start must be idempotent: the key sent to providers is `<taskId>:<run>` (ADR 0004).
 - Stop never interrupts a running task; cancel only applies to jobs that are not running (ADR 0004).
