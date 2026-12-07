@@ -190,6 +190,51 @@ public class TaskTypeCatalogTests
     }
 
     [Fact]
+    public async Task GetAsync_ConfiguredType_GivesItsDefinition()
+    {
+        ITaskProvider provider = Create(Entry("a"), Entry("b", polling: 2)).Value;
+
+        var result = await provider.GetAsync("b", CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("b", result.Value.TaskType);
+        Assert.Equal(TimeSpan.FromSeconds(2), result.Value.PollingInterval);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("Provider.List")]
+    [InlineData("provider.list ")]
+    [InlineData("")]
+    public async Task GetAsync_TypeThatIsNotConfigured_IsUnknownAndMatchedExactly(string taskType)
+    {
+        ITaskProvider provider = Create(Entry("provider.list")).Value;
+
+        var result = await provider.GetAsync(taskType, CancellationToken.None);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(ITaskProvider.Unknown(taskType), result.Error);
+    }
+
+    [Fact]
+    public async Task GetAsync_EmptyCatalog_EveryTypeIsUnknown()
+    {
+        ITaskProvider provider = Create().Value;
+
+        var result = await provider.GetAsync("provider.list", CancellationToken.None);
+
+        Assert.Equal(ITaskProvider.UnknownTypeCode, result.Error.Code);
+    }
+
+    [Fact]
+    public async Task GetAsync_NullType_Throws()
+    {
+        ITaskProvider provider = Create().Value;
+
+        await Assert.ThrowsAsync<ArgumentNullException>(async () => await provider.GetAsync(null!, CancellationToken.None));
+    }
+
+    [Fact]
     public void Create_NullList_Throws()
     {
         Assert.Throws<ArgumentNullException>(() => TaskTypeCatalog.Create(null!, MaxTimeout));

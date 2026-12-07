@@ -7,7 +7,7 @@ namespace LeiMa.Runner.Application.TaskTypes;
 /// The task types that are configured, checked and ready to use. <see cref="Create"/> refuses a wrong configuration with a message that
 /// names the entry, so that the service can stop at startup instead of failing later when a task runs.
 /// </summary>
-public sealed class TaskTypeCatalog
+public sealed class TaskTypeCatalog : ITaskProvider
 {
     /// <summary>The configuration section the entries are read from; the messages name entries by their position in it.</summary>
     public const string ConfigurationPath = "Runner:TaskTypes";
@@ -34,6 +34,17 @@ public sealed class TaskTypeCatalog
 
     /// <summary>Gets the definitions in the order they were configured.</summary>
     public IReadOnlyList<TaskTypeDefinition> Definitions { get; }
+
+    /// <inheritdoc/>
+    public ValueTask<Result<TaskTypeDefinition>> GetAsync(string taskType, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(taskType);
+
+        Result<TaskTypeDefinition> result = _definitions.TryGetValue(taskType, out var definition)
+            ? definition
+            : ITaskProvider.Unknown(taskType);
+        return ValueTask.FromResult(result);
+    }
 
     /// <summary>Checks the configured entries and builds the catalog from them.</summary>
     /// <param name="entries">The entries, as configured; none at all is valid and gives an empty catalog.</param>
