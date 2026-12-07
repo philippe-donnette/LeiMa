@@ -177,6 +177,18 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task Post_TaskTypeWithSurroundingSpaces_IsAcceptedAndStoredTrimmed()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var response = await api.Client.PostAsync("/jobs", Body(new { name = "Sync", tasks = new[] { new { taskType = "  provider.list " } } }));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var job = await api.LoadJobAsync((await ReadAsync(response)).GetProperty("id").GetGuid());
+        Assert.Equal("provider.list", Assert.Single(job!.Tasks).TaskType);
+    }
+
+    [RequiresDockerFact]
     public async Task Post_EmptyName_Returns400WithTheErrorCodeAndStoresNothing()
     {
         await using var api = await RunnerApiHost.CreateAsync(postgres);
