@@ -7,8 +7,8 @@ namespace LeiMa.Runner.Application.TaskTypes;
 /// <param name="PollingIntervalSeconds">The seconds between two status calls to start with; <see cref="TaskTypeCatalog.DefaultPollingIntervalSeconds"/> if missing.</param>
 /// <param name="DefaultTimeoutSeconds">The timeout in seconds of a task that has none of its own; <see cref="TaskTypeCatalog.DefaultTimeoutSeconds"/> if missing.</param>
 public sealed record TaskTypeEntry(
-    string? Type,
-    string? ActionUrl,
-    string? StatusUrl,
+    string? Type = null,
+    string? ActionUrl = null,
+    string? StatusUrl = null,
     int? PollingIntervalSeconds = null,
     int? DefaultTimeoutSeconds = null);

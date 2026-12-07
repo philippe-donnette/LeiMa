@@ -185,3 +185,8 @@ A job is removed for good only in a second, deliberate step: call `DELETE /jobs/
 
 ### A delete returns `409` with `job.concurrency_conflict`
 Someone changed the job between the moment the Api loaded it and the moment it saved the delete, for example a worker that claimed it. Nothing was deleted. Call the endpoint again: the job is loaded in its new state, so a job that is now `Running` is refused with `job.not_deletable`, and one that is still deletable is deleted. Deleting a job that is already soft-deleted is `204` and changes nothing, so repeating the call is always safe.
+
+### A configured task type entry is silently ignored instead of refused
+**Cause:** the configuration binder fills a record through its constructor, and when a constructor parameter without a default value has no configuration value, it skips the whole list item instead of passing `null`. An entry that forgot `ActionUrl` then never reached the checks, and the service started without it.
+
+**Fix:** every parameter of `TaskTypeEntry` has a default (`= null`), so a missing value arrives as `null` and the catalog refuses the entry by name. Keep this for any record bound from a configuration list.
