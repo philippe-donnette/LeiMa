@@ -18,7 +18,7 @@ public class TaskTypeConfigurationTests(PostgreSqlFixture postgres)
     [RequiresDockerFact]
     public async Task Startup_NoTaskTypesConfigured_StartsAndEveryTypeIsUnknown()
     {
-        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        await using var api = await RunnerApiHost.CreateWithoutTaskTypesAsync(postgres);
 
         var result = await api.GetRequiredService<ITaskProvider>().GetAsync("provider.list", CancellationToken.None);
 
@@ -28,7 +28,7 @@ public class TaskTypeConfigurationTests(PostgreSqlFixture postgres)
     [RequiresDockerFact]
     public async Task Startup_TaskTypesConfigured_TheProviderResolvesThem()
     {
-        await using var api = await RunnerApiHost.CreateAsync(postgres, [.. ListType(0, "provider.list"), .. ListType(1, "provider.sync", polling: "2")]);
+        await using var api = await RunnerApiHost.CreateWithoutTaskTypesAsync(postgres, [.. ListType(0, "provider.list"), .. ListType(1, "provider.sync", polling: "2")]);
         var provider = api.GetRequiredService<ITaskProvider>();
 
         var list = await provider.GetAsync("provider.list", CancellationToken.None);
@@ -54,7 +54,7 @@ public class TaskTypeConfigurationTests(PostgreSqlFixture postgres)
     public async Task Startup_WrongEntry_StopsTheServiceNamingTheEntry()
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(
-            () => RunnerApiHost.CreateAsync(postgres, [.. ListType(0, "provider.list"), ("Runner:TaskTypes:1:Type", "provider.sync")]));
+            () => RunnerApiHost.CreateWithoutTaskTypesAsync(postgres, [.. ListType(0, "provider.list"), ("Runner:TaskTypes:1:Type", "provider.sync")]));
 
         Assert.Contains("Runner:TaskTypes:1 ('provider.sync'): ActionUrl is required.", error.ToString());
     }
@@ -63,7 +63,7 @@ public class TaskTypeConfigurationTests(PostgreSqlFixture postgres)
     public async Task Startup_ExplicitTimeoutAboveTheMaximum_StopsTheService()
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(
-            () => RunnerApiHost.CreateAsync(postgres, [.. ListType(0, "provider.list"), ("Runner:TaskTypes:0:DefaultTimeoutSeconds", "120"), ("Runner:Limits:MaxTaskTimeoutSeconds", "60")]));
+            () => RunnerApiHost.CreateWithoutTaskTypesAsync(postgres, [.. ListType(0, "provider.list"), ("Runner:TaskTypes:0:DefaultTimeoutSeconds", "120"), ("Runner:Limits:MaxTaskTimeoutSeconds", "60")]));
 
         Assert.Contains("DefaultTimeoutSeconds must be from 1 to 60", error.ToString());
     }
@@ -72,7 +72,7 @@ public class TaskTypeConfigurationTests(PostgreSqlFixture postgres)
     public async Task Startup_WrongEntry_DoesNotRepeatTheUrlsInTheMessage()
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(
-            () => RunnerApiHost.CreateAsync(postgres, ("Runner:TaskTypes:0:Type", "t"), ("Runner:TaskTypes:0:ActionUrl", "https://user:secret@provider.example.com/x")));
+            () => RunnerApiHost.CreateWithoutTaskTypesAsync(postgres, ("Runner:TaskTypes:0:Type", "t"), ("Runner:TaskTypes:0:ActionUrl", "https://user:secret@provider.example.com/x")));
 
         Assert.DoesNotContain("secret", error.ToString());
     }

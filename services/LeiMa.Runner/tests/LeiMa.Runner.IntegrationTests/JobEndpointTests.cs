@@ -125,6 +125,58 @@ public class JobEndpointTests(PostgreSqlFixture postgres)
     }
 
     [RequiresDockerFact]
+    public async Task Post_TaskOfAnUnknownType_Returns400NamingTheTaskAndTheTypeAndStoresNothing()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+        var body = new { name = "Sync", tasks = new[] { new { taskType = "provider.list" }, new { taskType = "provider.nope" } } };
+
+        using var response = await api.Client.PostAsync("/jobs", Body(body));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await ReadAsync(response);
+        Assert.Equal("task.type_unknown", problem.GetProperty("code").GetString());
+        Assert.Equal("Task 2: No task type 'provider.nope' is configured.", problem.GetProperty("detail").GetString());
+        Assert.Equal(0, await api.CountJobsAsync());
+    }
+
+    [RequiresDockerFact]
+    public async Task Post_TaskTypeThatDiffersOnlyInCase_IsUnknown()
+    {
+        await using var api = await RunnerApiHost.CreateAsync(postgres);
+
+        using var response = await api.Client.PostAsync("/jobs", Body(new { name = "Sync", tasks = new[] { new { taskType = "Provider.List" } } }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("task.type_unknown", (await ReadAsync(response)).GetProperty("code").GetString());
+    }
+
+    [RequiresDockerFact]
+    public async Task Post_NoTaskTypesConfigured_RefusesEveryJob()
+    {
+        await using var api = await RunnerApiHost.CreateWithoutTaskTypesAsync(postgres);
+
+        using var response = await api.Client.PostAsync("/jobs", Body(ValidJob()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("task.type_unknown", (await ReadAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, await api.CountJobsAsync());
+    }
+
+    [RequiresDockerFact]
+    public async Task Post_TaskTypeFromTheConfiguration_IsAccepted()
+    {
+        await using var api = await RunnerApiHost.CreateWithoutTaskTypesAsync(
+            postgres,
+            ("Runner:TaskTypes:0:Type", "custom.type"),
+            ("Runner:TaskTypes:0:ActionUrl", "https://provider.example.com/tasks"),
+            ("Runner:TaskTypes:0:StatusUrl", "https://provider.example.com/tasks/{executionId}"));
+
+        using var response = await api.Client.PostAsync("/jobs", Body(new { name = "Sync", tasks = new[] { new { taskType = "custom.type" } } }));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [RequiresDockerFact]
     public async Task Post_EmptyName_Returns400WithTheErrorCodeAndStoresNothing()
     {
         await using var api = await RunnerApiHost.CreateAsync(postgres);
