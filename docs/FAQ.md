@@ -190,3 +190,13 @@ Someone changed the job between the moment the Api loaded it and the moment it s
 **Cause:** the configuration binder fills a record through its constructor, and when a constructor parameter without a default value has no configuration value, it skips the whole list item instead of passing `null`. An entry that forgot `ActionUrl` then never reached the checks, and the service started without it.
 
 **Fix:** every parameter of `TaskTypeEntry` has a default (`= null`), so a missing value arrives as `null` and the catalog refuses the entry by name. Keep this for any record bound from a configuration list.
+
+### `POST /jobs` returns `400` with `task.type_unknown`
+**Cause:** the task type is not in `Runner:TaskTypes`. Types are compared exactly, after trimming, and case-sensitively (`Provider.List` is not `provider.list`). With no task types configured every job is refused. In development the types are the samples in `appsettings.Development.json`; in other environments set them through configuration, for example `Runner__TaskTypes__0__Type`, `Runner__TaskTypes__0__ActionUrl` and `Runner__TaskTypes__0__StatusUrl`.
+
+**Fix:** add the type to the configuration and restart the Api (the list is read at startup only). The message names the task and the type, for example `Task 2: No task type 'provider.nope' is configured.`
+
+### The Api stops at startup with `Runner:TaskTypes:<n> (...)`
+**Cause:** an entry of `Runner:TaskTypes` is wrong; the message says which one (by position and type) and what is wrong, such as a missing `ActionUrl`, a `StatusUrl` without `{executionId}`, a URL with credentials, a duplicate type or a `DefaultTimeoutSeconds` above `Runner:Limits:MaxTaskTimeoutSeconds`. The first wrong entry is reported. URLs are not repeated in the message.
+
+**Fix:** correct the entry; see the table in the Runner `CLAUDE.md` (Task types). In a list set through environment variables the position is the number in the name (`Runner__TaskTypes__1__...` is `Runner:TaskTypes:1`).
