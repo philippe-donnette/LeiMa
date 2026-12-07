@@ -1,5 +1,6 @@
 using LeiMa.Common;
 using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Application.TaskTypes;
 using LeiMa.Runner.Domain;
 using Microsoft.Extensions.Logging;
 
@@ -14,6 +15,9 @@ public sealed partial class CreateJob
     /// <summary>Where the new job is stored.</summary>
     private readonly IJobRepository _jobs;
 
+    /// <summary>Tells which task types exist.</summary>
+    private readonly ITaskProvider _taskProvider;
+
     /// <summary>The size limits a new job must respect, from the configuration.</summary>
     private readonly JobLimits _limits;
 
@@ -22,11 +26,13 @@ public sealed partial class CreateJob
 
     /// <summary>Initializes a new instance of the <see cref="CreateJob"/> class.</summary>
     /// <param name="jobs">Where the new job is stored.</param>
+    /// <param name="taskProvider">Tells which task types exist; a task of another type is refused.</param>
     /// <param name="limits">The size limits a new job must respect.</param>
     /// <param name="logger">Where the use case writes its log entries.</param>
-    public CreateJob(IJobRepository jobs, JobLimits limits, ILogger<CreateJob> logger)
+    public CreateJob(IJobRepository jobs, ITaskProvider taskProvider, JobLimits limits, ILogger<CreateJob> logger)
     {
         _jobs = jobs;
+        _taskProvider = taskProvider;
         _limits = limits;
         _logger = logger;
     }
@@ -54,6 +60,13 @@ public sealed partial class CreateJob
         }
 
         var job = created.Value;
+        var types = await CheckTaskTypesAsync(job, cancellationToken);
+        if (types.IsFailure)
+        {
+            LogRefused(types.Error.Code);
+            return types.Error;
+        }
+
         _jobs.Add(job);
         var saved = await _jobs.SaveChangesAsync(cancellationToken);
         if (saved.IsFailure)
@@ -64,6 +77,27 @@ public sealed partial class CreateJob
 
         LogCreated(job.Id, job.Tasks.Count);
         return JobDetails.From(job);
+    }
+
+    /// <summary>Checks that every task of the job has a type the task provider knows; the first one that is not is refused.</summary>
+    /// <param name="job">The valid new job; its task types are already trimmed.</param>
+    /// <param name="cancellationToken">Cancels the lookups.</param>
+    /// <returns>Success, or a validation error with the code <see cref="ITaskProvider.UnknownTypeCode"/> naming the task.</returns>
+    private async Task<Result> CheckTaskTypesAsync(Job job, CancellationToken cancellationToken)
+    {
+        foreach (var task in job.Tasks)
+        {
+            var definition = await _taskProvider.GetAsync(task.TaskType, cancellationToken);
+            if (definition.IsFailure)
+            {
+                var unknown = definition.Error;
+                return unknown.Code == ITaskProvider.UnknownTypeCode
+                    ? Error.Validation(unknown.Code, $"Task {task.Position}: {unknown.Message}")
+                    : unknown;
+            }
+        }
+
+        return Result.Success();
     }
 
     /// <summary>Logs that a job was created and queued.</summary>

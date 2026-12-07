@@ -39,14 +39,39 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     public T GetRequiredService<T>()
         where T : notnull => _factory.Services.GetRequiredService<T>();
 
-    /// <summary>Starts the Api on a new database in the shared container and applies the migrations.</summary>
+    /// <summary>The task types the Api knows by default in tests: the ones the tests put in their jobs. Real types come from <c>Runner:TaskTypes</c>.</summary>
+    private static readonly string[] DefaultTaskTypes = ["a", "b", "c", "t", "x", "y", "provider.list", "provider.ping", "provider.sync"];
+
+    /// <summary>Starts the Api on a new database in the shared container and applies the migrations, knowing <see cref="DefaultTaskTypes"/>.</summary>
     /// <param name="postgres">The shared PostgreSQL fixture.</param>
     /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:Limits:MaxTasksPerJob</c>.</param>
     /// <returns>The host; dispose it when done.</returns>
-    public static async Task<RunnerApiHost> CreateAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings)
+    public static Task<RunnerApiHost> CreateAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings) =>
+        StartAsync(postgres, DefaultTaskTypes, settings);
+
+    /// <summary>Starts the Api like <see cref="CreateAsync"/>, but with no task types configured except the ones in the settings.</summary>
+    /// <param name="postgres">The shared PostgreSQL fixture.</param>
+    /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:TaskTypes:0:Type</c>.</param>
+    /// <returns>The host; dispose it when done.</returns>
+    public static Task<RunnerApiHost> CreateWithoutTaskTypesAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings) =>
+        StartAsync(postgres, [], settings);
+
+    /// <summary>Starts the Api on a new database, with the given task types configured first and the settings applied after them.</summary>
+    /// <param name="postgres">The shared PostgreSQL fixture.</param>
+    /// <param name="taskTypes">The names of the task types to configure, each with placeholder URLs.</param>
+    /// <param name="settings">Configuration values that replace the Api's.</param>
+    /// <returns>The host.</returns>
+    private static async Task<RunnerApiHost> StartAsync(PostgreSqlFixture postgres, string[] taskTypes, (string Key, string Value)[] settings)
     {
         var factory = new LeiMaWebApplicationFactory<Program>()
             .WithSetting($"ConnectionStrings:{DependencyInjection.ConnectionStringName}", await postgres.CreateDatabaseAsync());
+        for (var index = 0; index < taskTypes.Length; index++)
+        {
+            factory.WithSetting($"Runner:TaskTypes:{index}:Type", taskTypes[index]);
+            factory.WithSetting($"Runner:TaskTypes:{index}:ActionUrl", "https://provider.example.com/tasks");
+            factory.WithSetting($"Runner:TaskTypes:{index}:StatusUrl", "https://provider.example.com/tasks/{executionId}");
+        }
+
         foreach (var (key, value) in settings)
         {
             factory.WithSetting(key, value);
