@@ -13,6 +13,8 @@ public class CreateJobTests
 {
     private readonly FakeJobRepository _repository = new();
 
+    private FakeTaskProvider _taskProvider = new();
+
     private readonly FakeLogger<CreateJob> _logger = new();
 
     private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
@@ -24,7 +26,7 @@ public class CreateJobTests
         new("Nightly sync", "Copies customers", tasks.Length == 0 ? [NewTask()] : tasks);
 
     private Task<Result<JobDetails>> ExecuteAsync(CreateJobCommand command, CancellationToken cancellationToken = default, JobLimits? limits = null) =>
-        new CreateJob(_repository, limits ?? JobLimits.Default, _logger).ExecuteAsync(command, cancellationToken);
+        new CreateJob(_repository, _taskProvider, limits ?? JobLimits.Default, _logger).ExecuteAsync(command, cancellationToken);
 
     private void AssertRefusedAndNothingStored(Result<JobDetails> result, string code)
     {
@@ -72,6 +74,63 @@ public class CreateJobTests
         var result = await ExecuteAsync(Command(NewTask(), NewTask("b", second)));
 
         Assert.True(JsonElement.DeepEquals(Json(second), result.Value.Tasks[1].Parameters));
+    }
+
+    [Fact]
+    public async Task Execute_TaskOfAnUnknownType_IsRefusedNamingTheTaskAndTheTypeAndNothingIsStored()
+    {
+        _taskProvider = new FakeTaskProvider("a", "b");
+
+        var result = await ExecuteAsync(Command(NewTask("a"), NewTask("nope"), NewTask("b")));
+
+        AssertRefusedAndNothingStored(result, "task.type_unknown");
+        Assert.Equal(ErrorType.Validation, result.Error.Type);
+        Assert.Equal("Task 2: No task type 'nope' is configured.", result.Error.Message);
+    }
+
+    [Fact]
+    public async Task Execute_SeveralUnknownTypes_ReportsTheFirstTask()
+    {
+        _taskProvider = new FakeTaskProvider("a");
+
+        var result = await ExecuteAsync(Command(NewTask("a"), NewTask("x"), NewTask("y")));
+
+        Assert.StartsWith("Task 2:", result.Error.Message);
+        Assert.Equal(["a", "x"], _taskProvider.Lookups);
+    }
+
+    [Fact]
+    public async Task Execute_TypeWithSurroundingSpaces_IsLookedUpTrimmedAsItIsStored()
+    {
+        _taskProvider = new FakeTaskProvider("a");
+
+        var result = await ExecuteAsync(Command(NewTask("  a ")));
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        Assert.Equal(["a"], _taskProvider.Lookups);
+    }
+
+    [Fact]
+    public async Task Execute_RequestThatBreaksAnotherRule_IsRefusedForThatRuleBeforeTheTypesAreLookedUp()
+    {
+        _taskProvider = new FakeTaskProvider();
+
+        var result = await ExecuteAsync(new CreateJobCommand(" ", null, [NewTask("nope")]));
+
+        AssertRefusedAndNothingStored(result, "job.name_required");
+        Assert.Empty(_taskProvider.Lookups);
+    }
+
+    [Fact]
+    public async Task Execute_UnknownType_IsLoggedWithTheCodeOnlyNotTheType()
+    {
+        _taskProvider = new FakeTaskProvider("other");
+
+        await ExecuteAsync(Command(NewTask("secret.type")));
+
+        var entry = Assert.Single(_logger.Collector.GetSnapshot());
+        Assert.Contains("task.type_unknown", entry.Message);
+        Assert.DoesNotContain("secret.type", entry.Message);
     }
 
     [Fact]
@@ -232,6 +291,6 @@ public class CreateJobTests
     [Fact]
     public async Task Execute_NullCommand_Throws()
     {
-        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, JobLimits.Default, _logger).ExecuteAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => new CreateJob(_repository, _taskProvider, JobLimits.Default, _logger).ExecuteAsync(null!, CancellationToken.None));
     }
 }
