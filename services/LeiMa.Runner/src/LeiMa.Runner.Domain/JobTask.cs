@@ -148,9 +148,10 @@ public sealed class JobTask
     /// <param name="maxOutputBytes">The largest output to store, in bytes of JSON text; <see cref="DefaultMaxOutputBytes"/> is the usual value.</param>
     /// <param name="now">The time the task finished.</param>
     /// <returns>
-    /// Success; a validation error with the code <see cref="OutputTooLargeCode"/> if the output is larger than <paramref name="maxOutputBytes"/>
-    /// (the task is unchanged, so the caller can fail it with <see cref="TaskFailureCodes.OutputTooLarge"/>);
-    /// or a conflict error with the code <see cref="InvalidStateCode"/> if the task is not running.
+    /// Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the task is not running (the task is unchanged).
+    /// If the output is larger than <paramref name="maxOutputBytes"/>, the task is <b>failed</b> with <see cref="TaskFailureCodes.OutputTooLarge"/>
+    /// and a validation error with the code <see cref="OutputTooLargeCode"/> is returned, so that the caller knows the task did not succeed.
+    /// The output is not stored, and the task is not left running.
     /// </returns>
     public Result Succeed(JsonElement output, int maxOutputBytes, DateTimeOffset now)
     {
@@ -167,6 +168,7 @@ public sealed class JobTask
 
         if (System.Text.Encoding.UTF8.GetByteCount(output.GetRawText()) > maxOutputBytes)
         {
+            Fail(TaskFailureCodes.OutputTooLarge, $"The output is larger than {maxOutputBytes} bytes.", now);
             return Error.Validation(OutputTooLargeCode, $"Task {Position}: the output is larger than {maxOutputBytes} bytes.");
         }
 

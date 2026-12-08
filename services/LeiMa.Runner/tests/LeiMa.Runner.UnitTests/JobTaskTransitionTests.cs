@@ -200,32 +200,49 @@ public class JobTaskTransitionTests
     }
 
     [Fact]
-    public void Succeed_OutputAtTheLimit_IsStoredAndOneByteOverIsRefusedLeavingTheTaskRunning()
+    public void Succeed_OutputAtTheLimit_IsStored()
     {
         var output = Json("""{"a":"bb"}""");
         var size = System.Text.Encoding.UTF8.GetByteCount(output.GetRawText());
         var task = RunningTask();
 
-        var tooLarge = task.Succeed(output, size - 1, Now);
+        var result = task.Succeed(output, size, Now);
 
-        Assert.Equal(JobTask.OutputTooLargeCode, tooLarge.Error.Code);
-        Assert.Equal(ErrorType.Validation, tooLarge.Error.Type);
-        Assert.Equal($"Task 2: the output is larger than {size - 1} bytes.", tooLarge.Error.Message);
-        Assert.Equal(JobTaskStatus.Running, task.Status);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+    }
+
+    [Fact]
+    public void Succeed_OutputOneByteOverTheLimit_FailsTheTaskInsteadOfLeavingItRunning()
+    {
+        var output = Json("""{"a":"bb"}""");
+        var size = System.Text.Encoding.UTF8.GetByteCount(output.GetRawText());
+        var task = RunningTask();
+
+        var result = task.Succeed(output, size - 1, Now.AddMinutes(1));
+
+        Assert.Equal(JobTask.OutputTooLargeCode, result.Error.Code);
+        Assert.Equal(ErrorType.Validation, result.Error.Type);
+        Assert.Equal($"Task 2: the output is larger than {size - 1} bytes.", result.Error.Message);
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskFailureCodes.OutputTooLarge, task.ErrorCode);
+        Assert.Equal($"The output is larger than {size - 1} bytes.", task.ErrorMessage);
+        Assert.Equal(Now.AddMinutes(1), task.FinishedAt);
         Assert.Null(task.Output);
-        Assert.Null(task.FinishedAt);
-        Assert.True(task.Succeed(output, size, Now).IsSuccess);
     }
 
     [Fact]
     public void Succeed_TheLimitCountsBytesNotCharacters()
     {
         var output = Json("\"éé\"");
-        var task = RunningTask();
 
-        Assert.True(task.Succeed(output, 4, Now).IsFailure);
-        Assert.Equal(JobTaskStatus.Running, task.Status);
-        Assert.True(task.Succeed(output, 6, Now).IsSuccess);
+        var tooLarge = RunningTask();
+        Assert.True(tooLarge.Succeed(output, 4, Now).IsFailure);
+        Assert.Equal(JobTaskStatus.Failed, tooLarge.Status);
+
+        var fits = RunningTask();
+        Assert.True(fits.Succeed(output, 6, Now).IsSuccess);
+        Assert.Equal(JobTaskStatus.Succeeded, fits.Status);
     }
 
     [Theory]
