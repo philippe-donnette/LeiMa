@@ -285,6 +285,7 @@ public class JobTaskTransitionTests
         Assert.Equal("ExecutionNotFound", TaskFailureCodes.ExecutionNotFound);
         Assert.Equal("ParameterResolutionFailed", TaskFailureCodes.ParameterResolutionFailed);
         Assert.Equal("OutputTooLarge", TaskFailureCodes.OutputTooLarge);
+        Assert.Equal("Unknown", TaskFailureCodes.Unknown);
     }
 
     [Fact]
@@ -324,15 +325,17 @@ public class JobTaskTransitionTests
     [InlineData("")]
     [InlineData("  ")]
     [InlineData(null)]
-    public void Fail_BlankCode_IsRefusedAndTheTaskKeepsRunning(string? code)
+    public void Fail_BlankCode_StillFailsTheTaskWithTheUnknownCode(string? code)
     {
         var task = RunningTask();
 
-        var result = task.Fail(code!, "x", Now);
+        var result = task.Fail(code, "The provider sent no code.", Now);
 
-        Assert.Equal(JobTask.FailureCodeRequiredCode, result.Error.Code);
-        Assert.Equal(ErrorType.Validation, result.Error.Type);
-        Assert.Equal(JobTaskStatus.Running, task.Status);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskFailureCodes.Unknown, task.ErrorCode);
+        Assert.Equal("The provider sent no code.", task.ErrorMessage);
+        Assert.Equal(Now, task.FinishedAt);
     }
 
     [Theory]

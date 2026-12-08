@@ -14,4 +14,7 @@ public static class TaskFailureCodes
 
     /// <summary>The provider reported success, but its output is larger than the Runner stores.</summary>
     public const string OutputTooLarge = "OutputTooLarge";
+
+    /// <summary>The task failed, but no code was given for the reason.</summary>
+    public const string Unknown = "Unknown";
 }

@@ -15,9 +15,6 @@ public sealed class JobTask
     /// <summary>The error code for an output that is larger than the limit.</summary>
     public const string OutputTooLargeCode = "task.output_too_large";
 
-    /// <summary>The error code for a failure without a code.</summary>
-    public const string FailureCodeRequiredCode = "task.failure_code_required";
-
     /// <summary>The longest execution id the Runner stores, in characters.</summary>
     public const int ExecutionIdMaxLength = 200;
 
@@ -180,26 +177,20 @@ public sealed class JobTask
     }
 
     /// <summary>Fails the task, because the provider reported a failure or the Runner gave up (a timeout, for instance).</summary>
-    /// <param name="code">The failure code, such as one of <see cref="TaskFailureCodes"/> or the code the provider sent; required, cut at <see cref="ErrorCodeMaxLength"/> characters.</param>
+    /// <param name="code">The failure code, such as one of <see cref="TaskFailureCodes"/> or the code the provider sent; cut at <see cref="ErrorCodeMaxLength"/> characters. A missing code becomes <see cref="TaskFailureCodes.Unknown"/>, so that a bad report from a provider never keeps the task from failing.</param>
     /// <param name="message">What went wrong, for people; cut at <see cref="ErrorMessageMaxLength"/> characters, with <c>...</c> at the end.</param>
     /// <param name="now">The time the task failed.</param>
     /// <returns>
-    /// Success; a validation error with the code <see cref="FailureCodeRequiredCode"/> for a blank code;
-    /// or a conflict error with the code <see cref="InvalidStateCode"/> if the task is not pending or running.
+    /// Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the task is not pending or running; the task keeps the result it has.
     /// </returns>
-    public Result Fail(string code, string? message, DateTimeOffset now)
+    public Result Fail(string? code, string? message, DateTimeOffset now)
     {
-        if (string.IsNullOrWhiteSpace(code))
-        {
-            return Error.Validation(FailureCodeRequiredCode, $"Task {Position}: a failure needs a code.");
-        }
-
         if (Status is not (JobTaskStatus.Pending or JobTaskStatus.Running))
         {
             return InvalidState("failed", "only a pending or running task can fail");
         }
 
-        var trimmedCode = code.Trim();
+        var trimmedCode = string.IsNullOrWhiteSpace(code) ? TaskFailureCodes.Unknown : code.Trim();
         ErrorCode = trimmedCode.Length <= ErrorCodeMaxLength ? trimmedCode : trimmedCode[..ErrorCodeMaxLength];
         ErrorMessage = message is null || message.Length <= ErrorMessageMaxLength ? message : message[..ErrorMessageMaxLength] + "...";
         Status = JobTaskStatus.Failed;
