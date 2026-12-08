@@ -282,7 +282,7 @@ public class JobTaskTransitionTests
     }
 
     [Fact]
-    public void Fail_PendingTask_FailsWithoutAStartTimeSoAParameterErrorNeedsNoStart()
+    public void Fail_PendingTask_FailsAndTakesTheFailureTimeAsItsStartTimeSoAFinishedTaskAlwaysHasBoth()
     {
         var task = TaskWith(JobTaskStatus.Pending);
 
@@ -290,9 +290,20 @@ public class JobTaskTransitionTests
 
         Assert.True(result.IsSuccess);
         Assert.Equal(JobTaskStatus.Failed, task.Status);
-        Assert.Null(task.StartedAt);
+        Assert.Equal(Now, task.StartedAt);
         Assert.Null(task.ErrorMessage);
         Assert.Equal(Now, task.FinishedAt);
+    }
+
+    [Fact]
+    public void Fail_RunningTask_KeepsTheTimeItStarted()
+    {
+        var task = RunningTask();
+
+        task.Fail("provider.rejected", "no", Now.AddMinutes(5));
+
+        Assert.Equal(Now, task.StartedAt);
+        Assert.Equal(Now.AddMinutes(5), task.FinishedAt);
     }
 
     [Fact]

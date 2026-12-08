@@ -83,7 +83,7 @@ public sealed class JobTask
 
     /// <summary>
     /// Gets the time the current run of the task started, in UTC, or <c>null</c> if it has not started.
-    /// <see cref="Start"/> sets it; a restart clears it (not built yet).
+    /// <see cref="Start"/> sets it, or <see cref="Fail"/> for a task that failed before it was started, so a finished task always has both times; a restart clears it (not built yet).
     /// </summary>
     public DateTimeOffset? StartedAt { get; private set; }
 
@@ -181,7 +181,7 @@ public sealed class JobTask
     /// <summary>Fails the task, because the provider reported a failure or the Runner gave up (a timeout, for instance).</summary>
     /// <param name="code">The failure code, such as one of <see cref="TaskFailureCodes"/> or the code the provider sent; cut at <see cref="ErrorCodeMaxLength"/> characters. A missing code becomes <see cref="TaskFailureCodes.Unknown"/>, so that a bad report from a provider never keeps the task from failing.</param>
     /// <param name="message">What went wrong, for people; cut at <see cref="ErrorMessageMaxLength"/> characters, with <c>...</c> at the end.</param>
-    /// <param name="now">The time the task failed.</param>
+    /// <param name="now">The time the task failed; it is also the start time of a pending task, which fails without having been started.</param>
     /// <returns>
     /// Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the task is not pending or running; the task keeps the result it has.
     /// </returns>
@@ -196,6 +196,7 @@ public sealed class JobTask
         ErrorCode = trimmedCode.Length <= ErrorCodeMaxLength ? trimmedCode : trimmedCode[..ErrorCodeMaxLength];
         ErrorMessage = message is null || message.Length <= ErrorMessageMaxLength ? message : message[..ErrorMessageMaxLength] + "...";
         Status = JobTaskStatus.Failed;
+        StartedAt ??= now;
         FinishedAt = now;
         return Result.Success();
     }
