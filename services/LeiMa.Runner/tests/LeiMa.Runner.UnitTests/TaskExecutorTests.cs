@@ -316,6 +316,56 @@ public class TaskExecutorTests
     }
 
     [Fact]
+    public async Task Execute_StatusCallFailsTransiently_KeepsPollingUntilTheProviderAnswers()
+    {
+        var unavailable = new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, "The provider did not answer.");
+        _client.StatusResults.Enqueue(TaskCallResult<TaskStatusReport>.Fail(unavailable));
+        _client.StatusResults.Enqueue(TaskCallResult<TaskStatusReport>.Fail(unavailable));
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Succeeded(JsonDocument.Parse("""{"id":"c-1"}""").RootElement)));
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Succeeded, job.Tasks[0].Status);
+        Assert.Equal(3, _client.StatusRequests.Count);
+    }
+
+    [Fact]
+    public async Task Execute_StatusCallFailsPermanently_FailsTheTaskWithTheCodeOfTheCall()
+    {
+        var rejected = new TaskCallFailure(TaskCallFailureKind.Permanent, TaskCallFailure.RejectedCode, "The provider refused the call.");
+        _client.StatusResults.Enqueue(TaskCallResult<TaskStatusReport>.Fail(rejected));
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskCallFailure.RejectedCode, task.ErrorCode);
+        Assert.Equal("The provider refused the call.", task.ErrorMessage);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Single(_client.StatusRequests);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderDoesNotKnowTheExecution_FailsTheTaskWithExecutionNotFound()
+    {
+        var notFound = new TaskCallFailure(TaskCallFailureKind.NotFound, "provider.not_found", "Unknown execution.");
+        _client.StatusResults.Enqueue(TaskCallResult<TaskStatusReport>.Fail(notFound));
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Failed, job.Tasks[0].Status);
+        Assert.Equal(TaskFailureCodes.ExecutionNotFound, job.Tasks[0].ErrorCode);
+        Assert.Equal("Unknown execution.", job.Tasks[0].ErrorMessage);
+        Assert.Single(_client.StatusRequests);
+    }
+
+    [Fact]
     public async Task Execute_OutputOverTheLimit_FailsTheTaskWithOutputTooLargeAndDoesNotStoreIt()
     {
         _options = new TaskExecutionOptions(5);

@@ -130,7 +130,8 @@ public sealed partial class TaskExecutor
 
     /// <summary>
     /// Follows a started task until the provider says it is finished: waits the polling interval of the task type, asks for the status, and stores the output or the error.
-    /// A status call that fails is not handled yet: the executor waits and asks again.
+    /// A status call that fails with a transient error (provider unavailable) is retried at the next interval; a permanent error fails the task with the code of the call,
+    /// and an unknown execution fails it with <c>ExecutionNotFound</c>.
     /// </summary>
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The running task, with its execution id.</param>
@@ -144,7 +145,18 @@ public sealed partial class TaskExecutor
         {
             await Task.Delay(definition.PollingInterval, _clock, cancellationToken);
             var call = await _client.GetStatusAsync(request, cancellationToken);
-            if (!call.IsSuccess || call.Value.State == ProviderTaskState.Running)
+            if (call.Failure is { } failure)
+            {
+                if (failure.Kind == TaskCallFailureKind.Transient)
+                {
+                    continue;
+                }
+
+                var code = failure.Kind == TaskCallFailureKind.NotFound ? TaskFailureCodes.ExecutionNotFound : failure.Code;
+                return await FailAsync(job, task, code, failure.Message, cancellationToken);
+            }
+
+            if (call.Value.State == ProviderTaskState.Running)
             {
                 continue;
             }
