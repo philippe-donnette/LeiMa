@@ -1,6 +1,7 @@
 using LeiMa.Common;
 using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Application.TaskTypes;
 using LeiMa.Runner.Domain;
 using Microsoft.Extensions.Logging;
 
@@ -18,23 +19,41 @@ public sealed partial class TaskExecutor
     /// <summary>Where the job is loaded and saved.</summary>
     private readonly IJobRepository _jobs;
 
+    /// <summary>Tells where the provider of a task type is.</summary>
+    private readonly ITaskProvider _taskProvider;
+
+    /// <summary>Calls the provider's task API.</summary>
+    private readonly ITaskClient _client;
+
+    /// <summary>The clock that gives the times a task starts and finishes.</summary>
+    private readonly TimeProvider _clock;
+
     /// <summary>Where the executor writes its log entries.</summary>
     private readonly ILogger<TaskExecutor> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="TaskExecutor"/> class.</summary>
     /// <param name="jobs">Where the job is loaded and saved.</param>
+    /// <param name="taskProvider">Tells where the provider of a task type is.</param>
+    /// <param name="client">Calls the provider's task API.</param>
+    /// <param name="clock">The clock that gives the times a task starts and finishes.</param>
     /// <param name="logger">Where the executor writes its log entries.</param>
-    public TaskExecutor(IJobRepository jobs, ILogger<TaskExecutor> logger)
+    public TaskExecutor(IJobRepository jobs, ITaskProvider taskProvider, ITaskClient client, TimeProvider clock, ILogger<TaskExecutor> logger)
     {
         _jobs = jobs;
+        _taskProvider = taskProvider;
+        _client = client;
+        _clock = clock;
         _logger = logger;
     }
 
-    /// <summary>Executes one task of a job.</summary>
+    /// <summary>
+    /// Executes one task of a job. A task that is <c>Pending</c> is started on the provider and its execution id is stored;
+    /// a task in any other status is left alone. What happened to the task is in its status: a task that fails is not an error of this method.
+    /// </summary>
     /// <param name="jobId">The id of the job.</param>
     /// <param name="position">The 1-based position of the task in the job.</param>
     /// <param name="cancellationToken">Cancels the execution.</param>
-    /// <returns>Success, or the not-found error <c>job.not_found</c> or <c>task.not_found</c> when the job or the task does not exist.</returns>
+    /// <returns>Success, or the not-found error <c>job.not_found</c> or <c>task.not_found</c> when the job or the task does not exist, or the error of a save that lost against another writer.</returns>
     public async Task<Result> ExecuteAsync(Guid jobId, int position, CancellationToken cancellationToken)
     {
         var job = await _jobs.GetAsync(jobId, cancellationToken);
@@ -51,7 +70,73 @@ public sealed partial class TaskExecutor
             return Error.NotFound(TaskNotFoundCode, $"The job has no task at position {position}.");
         }
 
-        return Result.Success();
+        return task.Status == JobTaskStatus.Pending
+            ? await StartAsync(job, task, cancellationToken)
+            : Result.Success();
+    }
+
+    /// <summary>
+    /// Starts a pending task: it is marked as started and saved first, so that the time is the one the Runner began the task,
+    /// then the provider is called with the idempotency key and the execution id it returns is saved.
+    /// </summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The pending task.</param>
+    /// <param name="cancellationToken">Cancels the calls and the saves.</param>
+    /// <returns>Success, also when the task failed to start; or the error of a save or of an illegal move.</returns>
+    private async Task<Result> StartAsync(Job job, JobTask task, CancellationToken cancellationToken)
+    {
+        var started = task.Start(_clock.GetUtcNow());
+        if (started.IsFailure)
+        {
+            return started;
+        }
+
+        var saved = await _jobs.SaveChangesAsync(cancellationToken);
+        if (saved.IsFailure)
+        {
+            return saved;
+        }
+
+        var definition = await _taskProvider.GetAsync(task.TaskType, cancellationToken);
+        if (definition.IsFailure)
+        {
+            return await FailAsync(job, task, definition.Error.Code, definition.Error.Message, cancellationToken);
+        }
+
+        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), job.Id.ToString());
+        var call = await _client.StartAsync(request, cancellationToken);
+        if (!call.IsSuccess)
+        {
+            return await FailAsync(job, task, call.Failure!.Code, call.Failure.Message, cancellationToken);
+        }
+
+        var stored = task.SetExecutionId(call.Value);
+        if (stored.IsFailure)
+        {
+            return stored;
+        }
+
+        LogStarted(job.Id, task.Position);
+        return await _jobs.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>Fails the task and saves it.</summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The task that failed.</param>
+    /// <param name="code">The failure code.</param>
+    /// <param name="message">The failure message, without request data.</param>
+    /// <param name="cancellationToken">Cancels the save.</param>
+    /// <returns>Success once the failure is saved, or the error of the save or of an illegal move.</returns>
+    private async Task<Result> FailAsync(Job job, JobTask task, string code, string message, CancellationToken cancellationToken)
+    {
+        var failed = task.Fail(code, message, _clock.GetUtcNow());
+        if (failed.IsFailure)
+        {
+            return failed;
+        }
+
+        LogFailed(job.Id, task.Position, task.ErrorCode!);
+        return await _jobs.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>Logs that a task could not be executed because it was not found.</summary>
@@ -60,4 +145,17 @@ public sealed partial class TaskExecutor
     /// <param name="errorCode">The code of the error.</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Task {Position} of job {JobId} was not executed: {ErrorCode}")]
     private partial void LogRefused(Guid jobId, int position, string errorCode);
+
+    /// <summary>Logs that a task was started on its provider.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task.</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Task {Position} of job {JobId} was started on its provider")]
+    private partial void LogStarted(Guid jobId, int position);
+
+    /// <summary>Logs that a task failed; only its code is logged, never the message, which may come from the provider.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task.</param>
+    /// <param name="errorCode">The failure code stored on the task.</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Task {Position} of job {JobId} failed: {ErrorCode}")]
+    private partial void LogFailed(Guid jobId, int position, string errorCode);
 }
