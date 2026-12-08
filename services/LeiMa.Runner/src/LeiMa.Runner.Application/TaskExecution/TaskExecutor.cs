@@ -105,7 +105,7 @@ public sealed partial class TaskExecutor
             return await FailAsync(job, task, definition.Error.Code, definition.Error.Message, cancellationToken);
         }
 
-        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task.Position));
+        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task));
         var call = await _client.StartAsync(request, cancellationToken);
         if (!call.IsSuccess)
         {

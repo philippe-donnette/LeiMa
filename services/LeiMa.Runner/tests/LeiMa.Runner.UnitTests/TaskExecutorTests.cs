@@ -96,7 +96,7 @@ public class TaskExecutorTests
         Assert.Equal(new Uri("https://provider.example.com/tasks"), request.ActionUrl);
         Assert.Equal("""{"n":2}""", request.Parameters.GetRawText());
         Assert.Equal(IdempotencyKey.For(job.Tasks[1]), request.IdempotencyKey);
-        Assert.Equal($"{job.Id}-2", request.CorrelationId);
+        Assert.Equal($"{job.Id}-2-1", request.CorrelationId);
         Assert.Equal(["type.2"], _taskProvider.Lookups);
     }
 
