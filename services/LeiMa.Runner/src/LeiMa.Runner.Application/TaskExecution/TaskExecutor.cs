@@ -77,7 +77,9 @@ public sealed partial class TaskExecutor
 
     /// <summary>
     /// Starts a pending task: it is marked as started and saved first, so that the time is the one the Runner began the task,
-    /// then the provider is called with the idempotency key and the execution id it returns is saved.
+    /// then the provider is called with the idempotency key and the correlation id of the task, and the execution id it returns is saved.
+    /// A task that cannot run (an unknown type, a failed start call) is failed and saved. An error of the task itself (a move its status does not allow)
+    /// or of a save (another writer changed the job) is returned as it is and the task is not failed: the task is then no longer in the state this worker knew, so writing more to it would work against whoever owns it now.
     /// </summary>
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The pending task.</param>
@@ -103,7 +105,7 @@ public sealed partial class TaskExecutor
             return await FailAsync(job, task, definition.Error.Code, definition.Error.Message, cancellationToken);
         }
 
-        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), job.Id.ToString());
+        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task.Position));
         var call = await _client.StartAsync(request, cancellationToken);
         if (!call.IsSuccess)
         {
