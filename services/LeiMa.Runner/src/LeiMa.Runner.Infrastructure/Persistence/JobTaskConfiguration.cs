@@ -18,10 +18,10 @@ internal sealed class JobTaskConfiguration : IEntityTypeConfiguration<JobTask>
     private const int StatusMaxLength = 20;
 
     /// <summary>The longest stored execution id returned by a provider.</summary>
-    private const int ExecutionIdMaxLength = 200;
+    private const int ExecutionIdMaxLength = JobTask.ExecutionIdMaxLength;
 
     /// <summary>The longest stored error code.</summary>
-    private const int ErrorCodeMaxLength = 100;
+    private const int ErrorCodeMaxLength = JobTask.ErrorCodeMaxLength;
 
     /// <summary>Configures the table, columns, the unique position of a task in its job, concurrency token and audit timestamps.</summary>
     /// <param name="builder">The builder for the task entity.</param>
