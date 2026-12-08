@@ -28,6 +28,9 @@ public sealed partial class TaskExecutor
     /// <summary>The clock that gives the times a task starts and finishes.</summary>
     private readonly TimeProvider _clock;
 
+    /// <summary>How the executor runs a task, such as the largest output it stores.</summary>
+    private readonly TaskExecutionOptions _options;
+
     /// <summary>Where the executor writes its log entries.</summary>
     private readonly ILogger<TaskExecutor> _logger;
 
@@ -35,19 +38,21 @@ public sealed partial class TaskExecutor
     /// <param name="jobs">Where the job is loaded and saved.</param>
     /// <param name="taskProvider">Tells where the provider of a task type is.</param>
     /// <param name="client">Calls the provider's task API.</param>
-    /// <param name="clock">The clock that gives the times a task starts and finishes.</param>
+    /// <param name="clock">The clock that gives the times a task starts and finishes, and times the waits between two status calls.</param>
+    /// <param name="options">How the executor runs a task.</param>
     /// <param name="logger">Where the executor writes its log entries.</param>
-    public TaskExecutor(IJobRepository jobs, ITaskProvider taskProvider, ITaskClient client, TimeProvider clock, ILogger<TaskExecutor> logger)
+    public TaskExecutor(IJobRepository jobs, ITaskProvider taskProvider, ITaskClient client, TimeProvider clock, TaskExecutionOptions options, ILogger<TaskExecutor> logger)
     {
         _jobs = jobs;
         _taskProvider = taskProvider;
         _client = client;
         _clock = clock;
+        _options = options;
         _logger = logger;
     }
 
     /// <summary>
-    /// Executes one task of a job. A task that is <c>Pending</c> is started on the provider and its execution id is stored;
+    /// Executes one task of a job. A task that is <c>Pending</c> is started on the provider and followed until the provider says it is finished;
     /// a task in any other status is left alone. What happened to the task is in its status: a task that fails is not an error of this method.
     /// </summary>
     /// <param name="jobId">The id of the job.</param>
@@ -84,7 +89,7 @@ public sealed partial class TaskExecutor
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The pending task.</param>
     /// <param name="cancellationToken">Cancels the calls and the saves.</param>
-    /// <returns>Success, also when the task failed to start; or the error of a save or of an illegal move.</returns>
+    /// <returns>Success once the task is finished and saved, also when it failed; or the error of a save or of an illegal move.</returns>
     private async Task<Result> StartAsync(Job job, JobTask task, CancellationToken cancellationToken)
     {
         var started = task.Start(_clock.GetUtcNow());
@@ -119,17 +124,72 @@ public sealed partial class TaskExecutor
         }
 
         LogStarted(job.Id, task.Position);
+        saved = await _jobs.SaveChangesAsync(cancellationToken);
+        return saved.IsFailure ? saved : await PollAsync(job, task, definition.Value, cancellationToken);
+    }
+
+    /// <summary>
+    /// Follows a started task until the provider says it is finished: waits the polling interval of the task type, asks for the status, and stores the output or the error.
+    /// A status call that fails is not handled yet: the executor waits and asks again.
+    /// </summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The running task, with its execution id.</param>
+    /// <param name="definition">Where the provider of the task type is and how often to poll it.</param>
+    /// <param name="cancellationToken">Cancels the waits, the calls and the saves.</param>
+    /// <returns>Success once the task is finished and saved, whether it succeeded or failed; or the error of a save or of an illegal move.</returns>
+    private async Task<Result> PollAsync(Job job, JobTask task, TaskTypeDefinition definition, CancellationToken cancellationToken)
+    {
+        var request = new TaskStatusRequest(definition.StatusUrl(task.ExecutionId!), TaskCorrelationId.For(job.Id, task));
+        while (true)
+        {
+            await Task.Delay(definition.PollingInterval, _clock, cancellationToken);
+            var call = await _client.GetStatusAsync(request, cancellationToken);
+            if (!call.IsSuccess || call.Value.State == ProviderTaskState.Running)
+            {
+                continue;
+            }
+
+            var report = call.Value;
+            return report.State == ProviderTaskState.Succeeded
+                ? await SucceedAsync(job, task, report, cancellationToken)
+                : await FailAsync(job, task, report.ErrorCode, report.ErrorMessage, cancellationToken);
+        }
+    }
+
+    /// <summary>Finishes the task with the output the provider reported and saves it; an output over the limit fails the task instead.</summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The running task.</param>
+    /// <param name="report">The report of the provider, in the state <see cref="ProviderTaskState.Succeeded"/>.</param>
+    /// <param name="cancellationToken">Cancels the save.</param>
+    /// <returns>Success once the task is saved, or the error of the save or of an illegal move.</returns>
+    private async Task<Result> SucceedAsync(Job job, JobTask task, TaskStatusReport report, CancellationToken cancellationToken)
+    {
+        var succeeded = task.Succeed(report.Output, _options.MaxOutputBytes, _clock.GetUtcNow());
+        if (succeeded.IsFailure && succeeded.Error.Code != JobTask.OutputTooLargeCode)
+        {
+            return succeeded;
+        }
+
+        if (succeeded.IsFailure)
+        {
+            LogFailed(job.Id, task.Position, task.ErrorCode!);
+        }
+        else
+        {
+            LogSucceeded(job.Id, task.Position);
+        }
+
         return await _jobs.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>Fails the task and saves it.</summary>
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The task that failed.</param>
-    /// <param name="code">The failure code.</param>
+    /// <param name="code">The failure code; a missing one becomes <c>Unknown</c>.</param>
     /// <param name="message">The failure message, without request data.</param>
     /// <param name="cancellationToken">Cancels the save.</param>
     /// <returns>Success once the failure is saved, or the error of the save or of an illegal move.</returns>
-    private async Task<Result> FailAsync(Job job, JobTask task, string code, string message, CancellationToken cancellationToken)
+    private async Task<Result> FailAsync(Job job, JobTask task, string? code, string? message, CancellationToken cancellationToken)
     {
         var failed = task.Fail(code, message, _clock.GetUtcNow());
         if (failed.IsFailure)
@@ -153,6 +213,12 @@ public sealed partial class TaskExecutor
     /// <param name="position">The position of the task.</param>
     [LoggerMessage(Level = LogLevel.Information, Message = "Task {Position} of job {JobId} was started on its provider")]
     private partial void LogStarted(Guid jobId, int position);
+
+    /// <summary>Logs that a task finished successfully.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task.</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Task {Position} of job {JobId} succeeded")]
+    private partial void LogSucceeded(Guid jobId, int position);
 
     /// <summary>Logs that a task failed; only its code is logged, never the message, which may come from the provider.</summary>
     /// <param name="jobId">The id of the job.</param>

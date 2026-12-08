@@ -19,9 +19,13 @@ public class TaskExecutorTests
 
     private readonly FakeLogger<TaskExecutor> _logger = new();
 
+    private static readonly TimeSpan PollingInterval = TimeSpan.FromSeconds(5);
+
     private FakeTaskProvider _taskProvider = new();
 
-    private TaskExecutor Executor => new(_repository, _taskProvider, _client, _clock, _logger);
+    private TaskExecutionOptions _options = TaskExecutionOptions.Default;
+
+    private TaskExecutor Executor => new(_repository, _taskProvider, _client, _clock, _options, _logger);
 
     private Job AddJob(int taskCount = 2)
     {
@@ -34,10 +38,25 @@ public class TaskExecutorTests
     private static void SetStatus(JobTask task, JobTaskStatus status) =>
         typeof(JobTask).GetProperty(nameof(JobTask.Status))!.SetValue(task, status, BindingFlags.NonPublic | BindingFlags.Instance, null, null, null);
 
+    /// <summary>Executes the task and moves the fake clock forward by the polling interval until the executor is done, so the waits take no real time.</summary>
+    private async Task<Result> RunAsync(Guid jobId, int position, CancellationToken cancellationToken = default)
+    {
+        var running = Executor.ExecuteAsync(jobId, position, cancellationToken);
+        for (var step = 0; step < 100 && !running.IsCompleted; step++)
+        {
+            _clock.Advance(PollingInterval);
+            await Task.Yield();
+        }
+
+        return await running.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static TaskCallResult<TaskStatusReport> Report(TaskStatusReport report) => TaskCallResult<TaskStatusReport>.Success(report);
+
     [Fact]
     public async Task Execute_UnknownJob_IsNotFound()
     {
-        var result = await Executor.ExecuteAsync(Guid.NewGuid(), 1, CancellationToken.None);
+        var result = await RunAsync(Guid.NewGuid(), 1, CancellationToken.None);
 
         Assert.Equal("job.not_found", result.Error.Code);
         Assert.Equal(ErrorType.NotFound, result.Error.Type);
@@ -51,7 +70,7 @@ public class TaskExecutorTests
     {
         var job = AddJob(taskCount: 2);
 
-        var result = await Executor.ExecuteAsync(job.Id, position, CancellationToken.None);
+        var result = await RunAsync(job.Id, position, CancellationToken.None);
 
         Assert.Equal(TaskExecutor.TaskNotFoundCode, result.Error.Code);
         Assert.Equal(ErrorType.NotFound, result.Error.Type);
@@ -64,24 +83,25 @@ public class TaskExecutorTests
     {
         var job = AddJob();
 
-        await Executor.ExecuteAsync(job.Id, 9, CancellationToken.None);
+        await RunAsync(job.Id, 9, CancellationToken.None);
 
         var entry = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal($"Task 9 of job {job.Id} was not executed: task.not_found", entry.Message);
     }
 
     [Fact]
-    public async Task Execute_PendingTask_IsStartedOnTheProviderAndKeepsTheExecutionId()
+    public async Task Execute_PendingTask_IsStartedOnTheProviderAndKeepsTheExecutionIdOnceItIsFinished()
     {
         var job = AddJob();
         var task = job.Tasks[1];
+        var startedAt = _clock.GetUtcNow();
 
-        var result = await Executor.ExecuteAsync(job.Id, 2, CancellationToken.None);
+        var result = await RunAsync(job.Id, 2, CancellationToken.None);
 
         Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
-        Assert.Equal(JobTaskStatus.Running, task.Status);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
         Assert.Equal("e-1", task.ExecutionId);
-        Assert.Equal(_clock.GetUtcNow(), task.StartedAt);
+        Assert.Equal(startedAt, task.StartedAt);
         Assert.Equal(JobTaskStatus.Pending, job.Tasks[0].Status);
     }
 
@@ -90,7 +110,7 @@ public class TaskExecutorTests
     {
         var job = AddJob();
 
-        await Executor.ExecuteAsync(job.Id, 2, CancellationToken.None);
+        await RunAsync(job.Id, 2, CancellationToken.None);
 
         var request = Assert.Single(_client.StartRequests);
         Assert.Equal(new Uri("https://provider.example.com/tasks"), request.ActionUrl);
@@ -101,7 +121,7 @@ public class TaskExecutorTests
     }
 
     [Fact]
-    public async Task Execute_PendingTask_IsSavedAsRunningBeforeTheProviderIsCalledAndAgainWithTheExecutionId()
+    public async Task Execute_PendingTask_IsSavedAsRunningBeforeTheProviderIsCalledThenWithTheExecutionIdThenWhenFinished()
     {
         var job = AddJob();
         var savesAtTheCall = -1;
@@ -112,11 +132,11 @@ public class TaskExecutorTests
             statusAtTheCall = job.Tasks[0].Status;
         };
 
-        await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        await RunAsync(job.Id, 1, CancellationToken.None);
 
         Assert.Equal(1, savesAtTheCall);
         Assert.Equal(JobTaskStatus.Running, statusAtTheCall);
-        Assert.Equal(2, _repository.SaveCount);
+        Assert.Equal(3, _repository.SaveCount);
     }
 
     [Fact]
@@ -125,7 +145,7 @@ public class TaskExecutorTests
         var job = AddJob();
         using var source = new CancellationTokenSource();
 
-        await Executor.ExecuteAsync(job.Id, 1, source.Token);
+        await RunAsync(job.Id, 1, source.Token);
 
         Assert.Equal(source.Token, _client.LastStartToken);
         Assert.Equal(source.Token, _repository.LastToken);
@@ -137,7 +157,7 @@ public class TaskExecutorTests
         _taskProvider = new FakeTaskProvider("other");
         var job = AddJob();
 
-        var result = await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
 
         Assert.True(result.IsSuccess);
         var task = job.Tasks[0];
@@ -159,7 +179,7 @@ public class TaskExecutorTests
         _client.StartResult = TaskCallResult<string>.Fail(new TaskCallFailure(kind, code, "The provider said no."));
         var job = AddJob();
 
-        var result = await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
 
         Assert.True(result.IsSuccess);
         var task = job.Tasks[0];
@@ -180,7 +200,7 @@ public class TaskExecutorTests
         var job = AddJob();
         SetStatus(job.Tasks[0], status);
 
-        var result = await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
 
         Assert.True(result.IsSuccess);
         Assert.Equal(status, job.Tasks[0].Status);
@@ -195,7 +215,7 @@ public class TaskExecutorTests
         _repository.SaveResult = Error.Conflict("job.concurrency_conflict", "Someone else changed the job.");
         var job = AddJob();
 
-        var result = await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
 
         Assert.Equal("job.concurrency_conflict", result.Error.Code);
         Assert.Empty(_client.StartRequests);
@@ -207,7 +227,7 @@ public class TaskExecutorTests
         _client.StartResult = TaskCallResult<string>.Fail(new TaskCallFailure(TaskCallFailureKind.Permanent, "provider.rejected", "secret detail"));
         var job = AddJob();
 
-        await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        await RunAsync(job.Id, 1, CancellationToken.None);
 
         var entry = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal($"Task 1 of job {job.Id} failed: provider.rejected", entry.Message);
@@ -219,9 +239,139 @@ public class TaskExecutorTests
     {
         var job = AddJob();
 
-        await Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        await RunAsync(job.Id, 1, CancellationToken.None);
 
-        var entry = Assert.Single(_logger.Collector.GetSnapshot());
-        Assert.Equal($"Task 1 of job {job.Id} was started on its provider", entry.Message);
+        Assert.Contains(_logger.Collector.GetSnapshot(), entry => entry.Message == $"Task 1 of job {job.Id} was started on its provider");
+    }
+
+    [Fact]
+    public async Task Execute_StartedTask_WaitsThePollingIntervalBeforeTheFirstStatusCall()
+    {
+        var job = AddJob();
+
+        var running = Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        Assert.False(running.IsCompleted);
+        Assert.Empty(_client.StatusRequests);
+
+        _clock.Advance(PollingInterval - TimeSpan.FromSeconds(1));
+        Assert.Empty(_client.StatusRequests);
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var request = Assert.Single(_client.StatusRequests);
+        Assert.Equal(new Uri("https://provider.example.com/tasks/e-1"), request.StatusUrl);
+        Assert.Equal($"{job.Id}-1-1", request.CorrelationId);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderStillRunning_PollsAgainEveryIntervalUntilItSucceedsAndStoresTheOutput()
+    {
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Running()));
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Running()));
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Succeeded(JsonDocument.Parse("""{"id":"c-1"}""").RootElement)));
+        var job = AddJob();
+        var startedAt = _clock.GetUtcNow();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal("c-1", task.Output!.Value.GetProperty("id").GetString());
+        Assert.Equal(3, _client.StatusRequests.Count);
+        Assert.Equal(startedAt, task.StartedAt);
+        Assert.Equal(startedAt + (3 * PollingInterval), task.FinishedAt);
+        Assert.Single(_client.StartRequests);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderReportsFailure_FailsTheTaskWithTheProvidersCodeAndMessage()
+    {
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Failed("quota", "Quota exceeded.")));
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal("quota", task.ErrorCode);
+        Assert.Equal("Quota exceeded.", task.ErrorMessage);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Null(task.Output);
+        Assert.Equal(3, _repository.SaveCount);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderReportsFailureWithoutACode_FailsTheTaskWithTheUnknownCode()
+    {
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Failed(null, null)));
+        var job = AddJob();
+
+        await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.Equal(TaskFailureCodes.Unknown, job.Tasks[0].ErrorCode);
+        Assert.Null(job.Tasks[0].ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Execute_OutputOverTheLimit_FailsTheTaskWithOutputTooLargeAndDoesNotStoreIt()
+    {
+        _options = new TaskExecutionOptions(5);
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Succeeded(JsonDocument.Parse("""{"id":"c-1"}""").RootElement)));
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskFailureCodes.OutputTooLarge, task.ErrorCode);
+        Assert.Equal("The output is larger than 5 bytes.", task.ErrorMessage);
+        Assert.Null(task.Output);
+        Assert.Equal(3, _repository.SaveCount);
+    }
+
+    [Fact]
+    public async Task Execute_OutputAtTheLimit_IsStored()
+    {
+        const string Output = """{"id":"c-1"}""";
+        _options = new TaskExecutionOptions(Output.Length);
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Succeeded(JsonDocument.Parse(Output).RootElement)));
+        var job = AddJob();
+
+        await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.Equal(JobTaskStatus.Succeeded, job.Tasks[0].Status);
+        Assert.Equal(Output, job.Tasks[0].Output!.Value.GetRawText());
+    }
+
+    [Fact]
+    public async Task Execute_FinishedTask_IsLogged()
+    {
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Failed("quota", "Quota exceeded.")));
+        var failed = AddJob();
+        var succeeded = AddJob();
+
+        await RunAsync(failed.Id, 1, CancellationToken.None);
+        await RunAsync(succeeded.Id, 1, CancellationToken.None);
+
+        var messages = _logger.Collector.GetSnapshot().Select(entry => entry.Message).ToList();
+        Assert.Contains($"Task 1 of job {failed.Id} failed: quota", messages);
+        Assert.Contains($"Task 1 of job {succeeded.Id} succeeded", messages);
+    }
+
+    [Fact]
+    public async Task Execute_SaveThatLosesWhileFinishing_GivesTheConflict()
+    {
+        var job = AddJob();
+        var running = Executor.ExecuteAsync(job.Id, 1, CancellationToken.None);
+        _repository.SaveResult = Error.Conflict("job.concurrency_conflict", "Someone else changed the job.");
+
+        _clock.Advance(PollingInterval);
+        var result = await running.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("job.concurrency_conflict", result.Error.Code);
     }
 }
