@@ -17,6 +17,9 @@ internal sealed class FakeTaskProvider : ITaskProvider
     {
     }
 
+    /// <summary>Gets or sets the default timeout of every task type; one hour unless a test changes it.</summary>
+    public TimeSpan DefaultTimeout { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>Gets the task types that were looked up, in order.</summary>
     public List<string> Lookups { get; } = [];
 
@@ -30,7 +33,7 @@ internal sealed class FakeTaskProvider : ITaskProvider
                 new Uri("https://provider.example.com/tasks"),
                 "https://provider.example.com/tasks/{executionId}",
                 TimeSpan.FromSeconds(5),
-                TimeSpan.FromHours(1))
+                DefaultTimeout)
             : ITaskProvider.Unknown(taskType);
         return ValueTask.FromResult(result);
     }

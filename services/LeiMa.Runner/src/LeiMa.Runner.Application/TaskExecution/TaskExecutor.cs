@@ -132,6 +132,8 @@ public sealed partial class TaskExecutor
     /// Follows a started task until the provider says it is finished: waits the polling interval of the task type, asks for the status, and stores the output or the error.
     /// A status call that fails with a transient error (provider unavailable) is retried at the next interval; a permanent error fails the task with the code of the call,
     /// and an unknown execution fails it with <c>ExecutionNotFound</c>.
+    /// The timeout of the task (its own, or the default of its type) runs from <c>StartedAt</c>, which is saved, so it holds after a restart: once the deadline has passed and the provider
+    /// still has not finished (or did not answer), the task fails with <c>TimedOut</c>. A provider that finishes at the deadline still counts, and the timeout is noticed one polling interval late at most.
     /// </summary>
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The running task, with its execution id.</param>
@@ -141,23 +143,24 @@ public sealed partial class TaskExecutor
     private async Task<Result> PollAsync(Job job, JobTask task, TaskTypeDefinition definition, CancellationToken cancellationToken)
     {
         var request = new TaskStatusRequest(definition.StatusUrl(task.ExecutionId!), TaskCorrelationId.For(job.Id, task));
+        var deadline = task.StartedAt!.Value + (task.Timeout ?? definition.DefaultTimeout);
         while (true)
         {
             await Task.Delay(definition.PollingInterval, _clock, cancellationToken);
             var call = await _client.GetStatusAsync(request, cancellationToken);
-            if (call.Failure is { } failure)
+            if (call.Failure is { Kind: not TaskCallFailureKind.Transient } failure)
             {
-                if (failure.Kind == TaskCallFailureKind.Transient)
-                {
-                    continue;
-                }
-
                 var code = failure.Kind == TaskCallFailureKind.NotFound ? TaskFailureCodes.ExecutionNotFound : failure.Code;
                 return await FailAsync(job, task, code, failure.Message, cancellationToken);
             }
 
-            if (call.Value.State == ProviderTaskState.Running)
+            if (call.Failure is not null || call.Value.State == ProviderTaskState.Running)
             {
+                if (_clock.GetUtcNow() >= deadline)
+                {
+                    return await FailAsync(job, task, TaskFailureCodes.TimedOut, "The task did not finish within its timeout.", cancellationToken);
+                }
+
                 continue;
             }
 

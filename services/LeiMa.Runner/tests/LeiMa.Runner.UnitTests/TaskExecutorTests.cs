@@ -27,9 +27,9 @@ public class TaskExecutorTests
 
     private TaskExecutor Executor => new(_repository, _taskProvider, _client, _clock, _options, _logger);
 
-    private Job AddJob(int taskCount = 2)
+    private Job AddJob(int taskCount = 2, TimeSpan? timeout = null)
     {
-        var definitions = Enumerable.Range(1, taskCount).Select(index => new TaskDefinition($"type.{index}", JsonDocument.Parse($$"""{"n":{{index}}}""").RootElement)).ToList();
+        var definitions = Enumerable.Range(1, taskCount).Select(index => new TaskDefinition($"type.{index}", JsonDocument.Parse($$"""{"n":{{index}}}""").RootElement, timeout)).ToList();
         var job = Job.Create("Sync", null, definitions).Value;
         _repository.Add(job);
         return job;
@@ -329,6 +329,53 @@ public class TaskExecutorTests
         Assert.True(result.IsSuccess);
         Assert.Equal(JobTaskStatus.Succeeded, job.Tasks[0].Status);
         Assert.Equal(3, _client.StatusRequests.Count);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderStaysUnavailableUntilTheTypesDefaultTimeout_FailsTheTaskWithTimedOut()
+    {
+        _taskProvider.DefaultTimeout = TimeSpan.FromSeconds(30);
+        _client.DefaultStatusResult = TaskCallResult<TaskStatusReport>.Fail(new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, "The provider did not answer."));
+        var job = AddJob();
+        var startedAt = _clock.GetUtcNow();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskFailureCodes.TimedOut, task.ErrorCode);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Equal(startedAt + TimeSpan.FromSeconds(30), task.FinishedAt);
+    }
+
+    [Fact]
+    public async Task Execute_TaskWithItsOwnTimeout_UsesItInsteadOfTheTypesDefault()
+    {
+        _client.DefaultStatusResult = Report(TaskStatusReport.Running());
+        var job = AddJob(timeout: TimeSpan.FromSeconds(20));
+
+        await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.Equal(TaskFailureCodes.TimedOut, job.Tasks[0].ErrorCode);
+        Assert.InRange(_client.StatusRequests.Count, 3, 4);
+    }
+
+    [Fact]
+    public async Task Execute_ProviderFinishesJustBeforeTheTimeout_SucceedsTheTask()
+    {
+        _taskProvider.DefaultTimeout = TimeSpan.FromSeconds(30);
+        for (var poll = 0; poll < 4; poll++)
+        {
+            _client.StatusResults.Enqueue(Report(TaskStatusReport.Running()));
+        }
+
+        var job = AddJob();
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Succeeded, job.Tasks[0].Status);
     }
 
     [Fact]
