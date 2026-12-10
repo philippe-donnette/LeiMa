@@ -508,6 +508,61 @@ public class TaskExecutorTests
     }
 
     [Fact]
+    public async Task Execute_CancelledWhileWaitingForTheProvider_StopsWithoutFailingTheTask()
+    {
+        var job = AddJob();
+        using var source = new CancellationTokenSource();
+        var running = Executor.ExecuteAsync(job.Id, 1, source.Token);
+
+        await source.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Running, task.Status);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Null(task.ErrorCode);
+        Assert.Null(task.FinishedAt);
+    }
+
+    [Fact]
+    public async Task Execute_CancelledDuringTheStartCall_StopsWithoutFailingTheTask()
+    {
+        var job = AddJob();
+        using var source = new CancellationTokenSource();
+        _client.OnStart = _ => source.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RunAsync(job.Id, 1, source.Token));
+
+        var task = job.Tasks[0];
+        Assert.Equal(JobTaskStatus.Running, task.Status);
+        Assert.Null(task.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Execute_WholeRun_LogsNoParametersMessagesOrExecutionIds()
+    {
+        _client.StatusResults.Enqueue(Report(TaskStatusReport.Failed("quota", "secret-message")));
+        var secretParameters = JsonDocument.Parse("""{"token":"secret-value"}""").RootElement;
+        var failed = Job.Create("Sync", null, [new TaskDefinition("type.1", secretParameters)]).Value;
+        var resumed = Job.Create("Sync", null, [new TaskDefinition("type.1", secretParameters)]).Value;
+        _repository.Add(failed);
+        _repository.Add(resumed);
+        resumed.Tasks[0].Start(_clock.GetUtcNow());
+        resumed.Tasks[0].SetExecutionId("secret-execution");
+        _client.DefaultStatusResult = Report(TaskStatusReport.Running());
+
+        await RunAsync(failed.Id, 1, CancellationToken.None);
+        _clock.Advance(TimeSpan.FromHours(2));
+        await RunAsync(resumed.Id, 1, CancellationToken.None);
+
+        var messages = _logger.Collector.GetSnapshot().Select(entry => entry.Message).ToList();
+        Assert.Contains($"Task 1 of job {failed.Id} failed: quota", messages);
+        Assert.Contains($"Task 1 of job {resumed.Id} was already running and is resumed", messages);
+        Assert.Contains($"Task 1 of job {resumed.Id} failed: TimedOut", messages);
+        Assert.DoesNotContain(messages, message => message.Contains("secret", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Execute_SaveThatLosesWhileFinishing_GivesTheConflict()
     {
         var job = AddJob();

@@ -57,7 +57,10 @@ public sealed partial class TaskExecutor
     /// </summary>
     /// <param name="jobId">The id of the job.</param>
     /// <param name="position">The 1-based position of the task in the job.</param>
-    /// <param name="cancellationToken">Cancels the execution.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the execution. Cancelling is not a failure of the task: the method throws <see cref="OperationCanceledException"/> and the task is left as it was last saved
+    /// (<c>Running</c>, with its execution id once the provider gave one), so that the next worker resumes it.
+    /// </param>
     /// <returns>Success, or the not-found error <c>job.not_found</c> or <c>task.not_found</c> when the job or the task does not exist, or the error of a save that lost against another writer.</returns>
     public async Task<Result> ExecuteAsync(Guid jobId, int position, CancellationToken cancellationToken)
     {
