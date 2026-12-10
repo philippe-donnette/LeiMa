@@ -191,11 +191,10 @@ public class TaskExecutorTests
     }
 
     [Theory]
-    [InlineData(JobTaskStatus.Running)]
     [InlineData(JobTaskStatus.Succeeded)]
     [InlineData(JobTaskStatus.Failed)]
     [InlineData(JobTaskStatus.Cancelled)]
-    public async Task Execute_TaskThatIsNotPending_IsLeftAloneWithoutCallingTheProvider(JobTaskStatus status)
+    public async Task Execute_TaskThatIsFinished_IsLeftAloneWithoutCallingTheProvider(JobTaskStatus status)
     {
         var job = AddJob();
         SetStatus(job.Tasks[0], status);
@@ -205,8 +204,57 @@ public class TaskExecutorTests
         Assert.True(result.IsSuccess);
         Assert.Equal(status, job.Tasks[0].Status);
         Assert.Empty(_client.StartRequests);
+        Assert.Empty(_client.StatusRequests);
         Assert.Empty(_taskProvider.Lookups);
         Assert.Equal(0, _repository.SaveCount);
+    }
+
+    [Fact]
+    public async Task Execute_RunningTaskWithAnExecutionId_IsOnlyPolledAndNotStartedAgain()
+    {
+        var job = AddJob();
+        var task = job.Tasks[0];
+        task.Start(_clock.GetUtcNow());
+        task.SetExecutionId("e-9");
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(_client.StartRequests);
+        Assert.Equal("https://provider.example.com/tasks/e-9", _client.StatusRequests.Single().StatusUrl.ToString());
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal("e-9", task.ExecutionId);
+    }
+
+    [Fact]
+    public async Task Execute_RunningTaskWithoutAnExecutionId_IsStartedAgainWithTheSameIdempotencyKey()
+    {
+        var job = AddJob();
+        var task = job.Tasks[0];
+        task.Start(_clock.GetUtcNow());
+
+        var result = await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(IdempotencyKey.For(task), _client.StartRequests.Single().IdempotencyKey);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_RunningTaskPastItsDeadline_TimesOutOnTheFirstStatusCheck()
+    {
+        _client.DefaultStatusResult = Report(TaskStatusReport.Running());
+        var job = AddJob();
+        var task = job.Tasks[0];
+        task.Start(_clock.GetUtcNow());
+        task.SetExecutionId("e-9");
+        _clock.Advance(TimeSpan.FromHours(2));
+
+        await RunAsync(job.Id, 1, CancellationToken.None);
+
+        Assert.Equal(TaskFailureCodes.TimedOut, task.ErrorCode);
+        Assert.Single(_client.StatusRequests);
     }
 
     [Fact]

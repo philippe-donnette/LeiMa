@@ -53,7 +53,7 @@ public sealed partial class TaskExecutor
 
     /// <summary>
     /// Executes one task of a job. A task that is <c>Pending</c> is started on the provider and followed until the provider says it is finished;
-    /// a task in any other status is left alone. What happened to the task is in its status: a task that fails is not an error of this method.
+    /// a task that is <c>Running</c> is resumed (a restart interrupted it); a task in any other status is left alone. What happened to the task is in its status: a task that fails is not an error of this method.
     /// </summary>
     /// <param name="jobId">The id of the job.</param>
     /// <param name="position">The 1-based position of the task in the job.</param>
@@ -75,9 +75,25 @@ public sealed partial class TaskExecutor
             return Error.NotFound(TaskNotFoundCode, $"The job has no task at position {position}.");
         }
 
-        return task.Status == JobTaskStatus.Pending
-            ? await StartAsync(job, task, cancellationToken)
-            : Result.Success();
+        return task.Status switch
+        {
+            JobTaskStatus.Pending => await StartAsync(job, task, cancellationToken),
+            JobTaskStatus.Running => await ResumeAsync(job, task, cancellationToken),
+            _ => Result.Success(),
+        };
+    }
+
+    /// <summary>
+    /// Takes over a task that is already <c>Running</c>, because the Runner stopped while it ran: its <c>StartedAt</c> is kept, so the timeout is still counted from the first start.
+    /// </summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The running task.</param>
+    /// <param name="cancellationToken">Cancels the calls and the saves.</param>
+    /// <returns>Success once the task is finished and saved, also when it failed; or the error of a save or of an illegal move.</returns>
+    private Task<Result> ResumeAsync(Job job, JobTask task, CancellationToken cancellationToken)
+    {
+        LogResumed(job.Id, task.Position);
+        return ContinueAsync(job, task, cancellationToken);
     }
 
     /// <summary>
@@ -104,10 +120,28 @@ public sealed partial class TaskExecutor
             return saved;
         }
 
+        return await ContinueAsync(job, task, cancellationToken);
+    }
+
+    /// <summary>
+    /// Carries a <c>Running</c> task on to its end: a task that has an execution id is already on its provider and is only polled;
+    /// a task without one is sent to the provider with the same idempotency key, so a start that was lost in a restart does not run twice.
+    /// </summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The running task.</param>
+    /// <param name="cancellationToken">Cancels the calls and the saves.</param>
+    /// <returns>Success once the task is finished and saved, also when it failed; or the error of a save or of an illegal move.</returns>
+    private async Task<Result> ContinueAsync(Job job, JobTask task, CancellationToken cancellationToken)
+    {
         var definition = await _taskProvider.GetAsync(task.TaskType, cancellationToken);
         if (definition.IsFailure)
         {
             return await FailAsync(job, task, definition.Error.Code, definition.Error.Message, cancellationToken);
+        }
+
+        if (task.ExecutionId is not null)
+        {
+            return await PollAsync(job, task, definition.Value, cancellationToken);
         }
 
         var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task));
@@ -124,7 +158,7 @@ public sealed partial class TaskExecutor
         }
 
         LogStarted(job.Id, task.Position);
-        saved = await _jobs.SaveChangesAsync(cancellationToken);
+        var saved = await _jobs.SaveChangesAsync(cancellationToken);
         return saved.IsFailure ? saved : await PollAsync(job, task, definition.Value, cancellationToken);
     }
 
@@ -222,6 +256,12 @@ public sealed partial class TaskExecutor
     /// <param name="errorCode">The code of the error.</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Task {Position} of job {JobId} was not executed: {ErrorCode}")]
     private partial void LogRefused(Guid jobId, int position, string errorCode);
+
+    /// <summary>Logs that a task that was already running is taken over.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task.</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Task {Position} of job {JobId} was already running and is resumed")]
+    private partial void LogResumed(Guid jobId, int position);
 
     /// <summary>Logs that a task was started on its provider.</summary>
     /// <param name="jobId">The id of the job.</param>
