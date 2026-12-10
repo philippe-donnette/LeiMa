@@ -2,6 +2,8 @@
 
   <ItemGroup>
     <PackageReference Include="LeiMa.Common.AspNetCore" />
+    <!-- Direct reference only to raise the version of a transitive package that has a known advisory (see issue 162); remove it once LeiMa.Common brings a patched one -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
   </ItemGroup>
 
   <ItemGroup>
