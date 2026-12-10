@@ -9,6 +9,9 @@ public sealed record TaskCallFailure
     /// <summary>The code for a provider that refused the call (a 4xx other than 404, 408 and 429).</summary>
     public const string RejectedCode = "provider.rejected";
 
+    /// <summary>The code for an execution that the provider does not know (a 404 on the status call).</summary>
+    public const string NotFoundCode = "provider.not_found";
+
     /// <summary>The code for an answer that does not follow the task API contract (not JSON, a missing <c>executionId</c> or <c>status</c>, an unknown status).</summary>
     public const string InvalidResponseCode = "provider.invalid_response";
 

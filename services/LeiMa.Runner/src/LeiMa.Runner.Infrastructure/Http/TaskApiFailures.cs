@@ -1,0 +1,61 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using LeiMa.Runner.Application.TaskExecution;
+
+namespace LeiMa.Runner.Infrastructure.Http;
+
+/// <summary>
+/// Turns what went wrong with one call to a provider's task API into a <see cref="TaskCallFailure"/> (ADR 0004): HTTP 408, 429 and 5xx and network errors are
+/// transient, a 404 on the status call is an unknown execution, every other status that is not a success is permanent.
+/// The messages hold the status number only: never a URL, a body or the text of an exception, because they are stored and logged.
+/// </summary>
+public static class TaskApiFailures
+{
+    /// <summary>Checks the status code of the answer to the action call.</summary>
+    /// <param name="status">The status code of the response.</param>
+    /// <returns><see langword="null"/> for <c>200</c> and <c>202</c>, which the contract allows; otherwise the failure.</returns>
+    public static TaskCallFailure? ForStart(HttpStatusCode status) =>
+        status is HttpStatusCode.OK or HttpStatusCode.Accepted ? null : FromError(status, unknownExecution: false);
+
+    /// <summary>Checks the status code of the answer to the status call.</summary>
+    /// <param name="status">The status code of the response.</param>
+    /// <returns><see langword="null"/> for <c>200</c>, which is the only success of the contract; otherwise the failure, where a <c>404</c> means the provider does not know the execution.</returns>
+    public static TaskCallFailure? ForStatus(HttpStatusCode status) =>
+        status == HttpStatusCode.OK ? null : FromError(status, unknownExecution: true);
+
+    /// <summary>Tells whether an exception of a call is a transient failure of the provider, which the executor retries at its next poll.</summary>
+    /// <param name="exception">What the call threw.</param>
+    /// <param name="cancellationToken">The token of the caller: a cancellation it asked for is not a failure of the provider.</param>
+    /// <param name="failure">The transient failure, when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> for a network error or an attempt that timed out; <see langword="false"/> for the caller's cancellation and for any other exception, which must go on to the caller as it is.</returns>
+    public static bool TryFromException(Exception exception, CancellationToken cancellationToken, [NotNullWhen(true)] out TaskCallFailure? failure)
+    {
+        var timedOut = exception is OperationCanceledException && !cancellationToken.IsCancellationRequested;
+        if (exception is HttpRequestException || timedOut)
+        {
+            failure = new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, "The provider could not be reached or did not answer in time.");
+            return true;
+        }
+
+        failure = null;
+        return false;
+    }
+
+    /// <summary>Classifies a status code that is not a success.</summary>
+    /// <param name="status">The status code of the response.</param>
+    /// <param name="unknownExecution">Whether a <c>404</c> means that the provider does not know the execution (the status call), not that the URL is wrong.</param>
+    /// <returns>The failure.</returns>
+    private static TaskCallFailure FromError(HttpStatusCode status, bool unknownExecution)
+    {
+        var number = (int)status;
+        var message = $"The provider answered with status {number}.";
+        if (number == (int)HttpStatusCode.NotFound && unknownExecution)
+        {
+            return new TaskCallFailure(TaskCallFailureKind.NotFound, TaskCallFailure.NotFoundCode, "The provider does not know the execution.");
+        }
+
+        return number is 408 or 429 or (>= 500 and <= 599)
+            ? new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, message)
+            : new TaskCallFailure(TaskCallFailureKind.Permanent, TaskCallFailure.RejectedCode, message);
+    }
+}
