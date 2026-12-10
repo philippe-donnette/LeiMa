@@ -7,6 +7,12 @@ namespace LeiMa.Runner.IntegrationTests;
 /// <summary>Tests how a failed call to a provider's task API is classified, which needs no database.</summary>
 public class TaskApiFailuresTests
 {
+    /// <summary>The statuses that are transient, written out as the rule says: 408, 429 and every 5xx.</summary>
+    private static readonly int[] TransientStatuses = [408, 429, .. Enumerable.Range(500, 100)];
+
+    private static TaskCallFailure?[] BothCalls(int status) =>
+        [TaskApiFailures.ForStart((HttpStatusCode)status), TaskApiFailures.ForStatus((HttpStatusCode)status)];
+
     [Theory]
     [InlineData(HttpStatusCode.OK)]
     [InlineData(HttpStatusCode.Accepted)]
@@ -21,40 +27,38 @@ public class TaskApiFailuresTests
         Assert.Null(TaskApiFailures.ForStatus(HttpStatusCode.OK));
     }
 
-    [Theory]
-    [InlineData(408)]
-    [InlineData(429)]
-    [InlineData(500)]
-    [InlineData(502)]
-    [InlineData(503)]
-    [InlineData(504)]
-    [InlineData(599)]
-    public void BothCalls_RequestTimeoutTooManyRequestsAndServerErrors_AreTransient(int status)
+    [Fact]
+    public void BothCalls_RequestTimeoutTooManyRequestsAndEveryServerError_AreTransient()
     {
-        foreach (var failure in new[] { TaskApiFailures.ForStart((HttpStatusCode)status), TaskApiFailures.ForStatus((HttpStatusCode)status) })
+        foreach (var status in TransientStatuses)
         {
-            Assert.NotNull(failure);
-            Assert.Equal(TaskCallFailureKind.Transient, failure.Kind);
-            Assert.Equal(TaskCallFailure.UnavailableCode, failure.Code);
-            Assert.Equal($"The provider answered with status {status}.", failure.Message);
+            foreach (var failure in BothCalls(status))
+            {
+                Assert.True(
+                    failure is { Kind: TaskCallFailureKind.Transient, Code: TaskCallFailure.UnavailableCode },
+                    $"Status {status} should be a transient failure.");
+                Assert.Equal($"The provider answered with status {status}.", failure.Message);
+            }
         }
     }
 
-    [Theory]
-    [InlineData(400)]
-    [InlineData(401)]
-    [InlineData(403)]
-    [InlineData(409)]
-    [InlineData(422)]
-    [InlineData(301)]
-    [InlineData(600)]
-    public void BothCalls_OtherStatusesThatAreNotASuccess_ArePermanent(int status)
+    [Fact]
+    public void BothCalls_EveryOtherStatusThatIsNotASuccess_IsPermanent()
     {
-        foreach (var failure in new[] { TaskApiFailures.ForStart((HttpStatusCode)status), TaskApiFailures.ForStatus((HttpStatusCode)status) })
+        // Everything from 1xx to 5xx that is not transient, not a success of one of the calls and not the 404 of the status call, plus numbers outside the HTTP range.
+        var permanent = Enumerable.Range(100, 500)
+            .Except(TransientStatuses)
+            .Except([200, 202, 404])
+            .Concat([0, 99, 600, 999]);
+
+        foreach (var status in permanent)
         {
-            Assert.NotNull(failure);
-            Assert.Equal(TaskCallFailureKind.Permanent, failure.Kind);
-            Assert.Equal(TaskCallFailure.RejectedCode, failure.Code);
+            foreach (var failure in BothCalls(status))
+            {
+                Assert.True(
+                    failure is { Kind: TaskCallFailureKind.Permanent, Code: TaskCallFailure.RejectedCode },
+                    $"Status {status} should be a permanent failure.");
+            }
         }
     }
 
@@ -99,9 +103,9 @@ public class TaskApiFailuresTests
     }
 
     [Fact]
-    public void TryFromException_NetworkError_IsTransientAndKeepsTheExceptionTextOut()
+    public void TryGetTransientFailure_NetworkError_IsTransientAndKeepsTheExceptionTextOut()
     {
-        var found = TaskApiFailures.TryFromException(new HttpRequestException("connect to https://secret.example.com failed"), CancellationToken.None, out var failure);
+        var found = TaskApiFailures.TryGetTransientFailure(new HttpRequestException("connect to https://secret.example.com failed"), out var failure);
 
         Assert.True(found);
         Assert.NotNull(failure);
@@ -111,9 +115,9 @@ public class TaskApiFailuresTests
     }
 
     [Fact]
-    public void TryFromException_AttemptThatTimedOut_IsTransient()
+    public void TryGetTransientFailure_TimeoutShapedLikeTheOneOfHttpClient_IsTransient()
     {
-        var found = TaskApiFailures.TryFromException(new TaskCanceledException(), CancellationToken.None, out var failure);
+        var found = TaskApiFailures.TryGetTransientFailure(new TaskCanceledException("timed out", new TimeoutException()), out var failure);
 
         Assert.True(found);
         Assert.NotNull(failure);
@@ -121,23 +125,41 @@ public class TaskApiFailuresTests
     }
 
     [Fact]
-    public void TryFromException_CancellationTheCallerAskedFor_IsNotAFailure()
+    public async Task TryGetTransientFailure_RealHttpClientThatTimesOut_IsTransient()
     {
-        using var source = new CancellationTokenSource();
-        source.Cancel();
+        using var client = new HttpClient(new NeverAnswersHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
 
-        var found = TaskApiFailures.TryFromException(new TaskCanceledException(), source.Token, out var failure);
+        var thrown = await Assert.ThrowsAnyAsync<Exception>(() => client.GetAsync(new Uri("https://provider.example.com/tasks/e-1")));
+
+        Assert.True(TaskApiFailures.TryGetTransientFailure(thrown, out var failure));
+        Assert.Equal(TaskCallFailureKind.Transient, failure.Kind);
+    }
+
+    [Fact]
+    public void TryGetTransientFailure_CancellationWithoutATimeout_IsNotRecognised()
+    {
+        Assert.False(TaskApiFailures.TryGetTransientFailure(new TaskCanceledException(), out var failure));
+        Assert.Null(failure);
+        Assert.False(TaskApiFailures.TryGetTransientFailure(new OperationCanceledException(), out _));
+    }
+
+    [Fact]
+    public void TryGetTransientFailure_AnyOtherException_IsLeftToTheCaller()
+    {
+        var found = TaskApiFailures.TryGetTransientFailure(new InvalidOperationException("a bug"), out var failure);
 
         Assert.False(found);
         Assert.Null(failure);
     }
 
-    [Fact]
-    public void TryFromException_AnyOtherException_IsLeftToTheCaller()
+    /// <summary>A handler that never answers, so that the timeout of the <see cref="HttpClient"/> is what ends the call.</summary>
+    private sealed class NeverAnswersHandler : HttpMessageHandler
     {
-        var found = TaskApiFailures.TryFromException(new InvalidOperationException("a bug"), CancellationToken.None, out var failure);
-
-        Assert.False(found);
-        Assert.Null(failure);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            // Waits forever on purpose: the test ends it, because HttpClient cancels this token when its own Timeout (50 ms in the test) is over.
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage();
+        }
     }
 }

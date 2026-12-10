@@ -23,15 +23,17 @@ public static class TaskApiFailures
     public static TaskCallFailure? ForStatus(HttpStatusCode status) =>
         status == HttpStatusCode.OK ? null : FromError(status, unknownExecution: true);
 
-    /// <summary>Tells whether an exception of a call is a transient failure of the provider, which the executor retries at its next poll.</summary>
+    /// <summary>
+    /// Tells whether an exception of a call is a transient failure of the provider, which the executor retries at its next poll: a network error
+    /// (<see cref="HttpRequestException"/>) or a timeout (<see cref="TaskCanceledException"/> with a <see cref="TimeoutException"/> inside, which is what <see cref="HttpClient"/> throws).
+    /// Any other exception is not recognised: a cancellation the caller asked for, an unexpected cancellation or a bug must go on to the caller as they are.
+    /// </summary>
     /// <param name="exception">What the call threw.</param>
-    /// <param name="cancellationToken">The token of the caller: a cancellation it asked for is not a failure of the provider.</param>
     /// <param name="failure">The transient failure, when this method returns <see langword="true"/>.</param>
-    /// <returns><see langword="true"/> for a network error or an attempt that timed out; <see langword="false"/> for the caller's cancellation and for any other exception, which must go on to the caller as it is.</returns>
-    public static bool TryFromException(Exception exception, CancellationToken cancellationToken, [NotNullWhen(true)] out TaskCallFailure? failure)
+    /// <returns><see langword="true"/> for a network error or a timeout; <see langword="false"/> for any other exception.</returns>
+    public static bool TryGetTransientFailure(Exception exception, [NotNullWhen(true)] out TaskCallFailure? failure)
     {
-        var timedOut = exception is OperationCanceledException && !cancellationToken.IsCancellationRequested;
-        if (exception is HttpRequestException || timedOut)
+        if (exception is HttpRequestException or TaskCanceledException { InnerException: TimeoutException })
         {
             failure = new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, "The provider could not be reached or did not answer in time.");
             return true;
