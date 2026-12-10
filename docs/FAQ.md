@@ -175,6 +175,11 @@ Both must hold on the **same task**: `taskType=x&taskStatus=Failed` returns jobs
 
 **Fix:** use an array (`string[]`) for repeated query values like `status=A&status=B`. `ListJobsRequest` does this.
 
+### CI fails with `NU1903: Package '...' has a known high severity vulnerability`
+**Cause:** NuGet audit reports a security advisory that was published after the last green build, and warnings are errors, so a build that did not change can start failing. It is often a transitive package (not listed in a `.csproj`). `dotnet list <project> package --vulnerable --include-transitive` shows which package and which advisory.
+
+**Fix:** move the package that brings it in to a patched version, or pin the transitive package: in `libs/dotnet/LeiMa.Common/Directory.Packages.props` `CentralPackageTransitivePinningEnabled` is on, so a `PackageVersion` entry for the package sets the version of the transitive one too (see `Microsoft.Bcl.Cryptography`, which `Microsoft.IdentityModel.Tokens` asks for at a vulnerable version). Remove the pin once the package that brings it in has moved past it. Pinning is not on in the service solutions: it turns every centrally managed direct version that is lower than a transitive one into an error (NU1109), so enable it there only together with that cleanup.
+
 ### `DELETE /jobs/{id}` is refused with `job.not_deletable`
 **Cause:** the job is `Queued` or `Running`. ADR 0004 does not allow deleting a job that is waiting for a worker or being executed, because a worker may claim or run it at any moment.
 
