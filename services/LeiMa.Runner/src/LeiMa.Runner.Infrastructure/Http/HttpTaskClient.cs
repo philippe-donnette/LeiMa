@@ -52,12 +52,7 @@ public sealed partial class HttpTaskClient : ITaskClient
             message.Content = JsonContent.Create(request.Parameters);
             using var response = await _http.SendAsync(message, cancellationToken);
             LogAnswered("start", (int)response.StatusCode);
-            if (TaskApiFailures.ForStart(response.StatusCode) is { } failure)
-            {
-                return TaskCallResult<string>.Fail(failure);
-            }
-
-            return TaskApiResponseParser.ParseStart(await response.Content.ReadAsStringAsync(cancellationToken));
+            return await TaskApiResponseReader.ReadStartAsync(response, cancellationToken);
         }
         catch (Exception exception) when (TaskApiFailures.TryGetTransientFailure(exception, out var failure))
         {

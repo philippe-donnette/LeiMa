@@ -11,20 +11,26 @@ public class TaskApiFailuresTests
     private static readonly int[] TransientStatuses = [408, 429, .. Enumerable.Range(500, 100)];
 
     private static TaskCallFailure?[] BothCalls(int status) =>
-        [TaskApiFailures.ForStart((HttpStatusCode)status), TaskApiFailures.ForStatus((HttpStatusCode)status)];
+        [StartFailure((HttpStatusCode)status), StatusFailure((HttpStatusCode)status)];
+
+    private static TaskCallFailure? StartFailure(HttpStatusCode status) =>
+        TaskApiFailures.TryGetStartFailure(status, out var failure) ? failure : null;
+
+    private static TaskCallFailure? StatusFailure(HttpStatusCode status) =>
+        TaskApiFailures.TryGetStatusFailure(status, out var failure) ? failure : null;
 
     [Theory]
     [InlineData(HttpStatusCode.OK)]
     [InlineData(HttpStatusCode.Accepted)]
-    public void ForStart_OkAndAccepted_AreNotFailures(HttpStatusCode status)
+    public void TryGetStartFailure_OkAndAccepted_AreNotFailures(HttpStatusCode status)
     {
-        Assert.Null(TaskApiFailures.ForStart(status));
+        Assert.Null(StartFailure(status));
     }
 
     [Fact]
-    public void ForStatus_Ok_IsNotAFailure()
+    public void TryGetStatusFailure_Ok_IsNotAFailure()
     {
-        Assert.Null(TaskApiFailures.ForStatus(HttpStatusCode.OK));
+        Assert.Null(StatusFailure(HttpStatusCode.OK));
     }
 
     [Fact]
@@ -65,27 +71,27 @@ public class TaskApiFailuresTests
     [Theory]
     [InlineData(201)]
     [InlineData(204)]
-    public void ForStart_SuccessStatusesTheContractDoesNotAllow_ArePermanent(int status)
+    public void TryGetStartFailure_SuccessStatusesTheContractDoesNotAllow_ArePermanent(int status)
     {
-        var failure = TaskApiFailures.ForStart((HttpStatusCode)status);
+        var failure = StartFailure((HttpStatusCode)status);
 
         Assert.NotNull(failure);
         Assert.Equal(TaskCallFailureKind.Permanent, failure.Kind);
     }
 
     [Fact]
-    public void ForStatus_AcceptedIsNotInTheContractForTheStatusCall_SoItIsPermanent()
+    public void TryGetStatusFailure_AcceptedIsNotInTheContractForTheStatusCall_SoItIsPermanent()
     {
-        var failure = TaskApiFailures.ForStatus(HttpStatusCode.Accepted);
+        var failure = StatusFailure(HttpStatusCode.Accepted);
 
         Assert.NotNull(failure);
         Assert.Equal(TaskCallFailureKind.Permanent, failure.Kind);
     }
 
     [Fact]
-    public void ForStatus_NotFound_MeansTheProviderDoesNotKnowTheExecution()
+    public void TryGetStatusFailure_NotFound_MeansTheProviderDoesNotKnowTheExecution()
     {
-        var failure = TaskApiFailures.ForStatus(HttpStatusCode.NotFound);
+        var failure = StatusFailure(HttpStatusCode.NotFound);
 
         Assert.NotNull(failure);
         Assert.Equal(TaskCallFailureKind.NotFound, failure.Kind);
@@ -93,9 +99,9 @@ public class TaskApiFailuresTests
     }
 
     [Fact]
-    public void ForStart_NotFound_MeansTheActionUrlIsWrongSoItIsPermanent()
+    public void TryGetStartFailure_NotFound_MeansTheActionUrlIsWrongSoItIsPermanent()
     {
-        var failure = TaskApiFailures.ForStart(HttpStatusCode.NotFound);
+        var failure = StartFailure(HttpStatusCode.NotFound);
 
         Assert.NotNull(failure);
         Assert.Equal(TaskCallFailureKind.Permanent, failure.Kind);

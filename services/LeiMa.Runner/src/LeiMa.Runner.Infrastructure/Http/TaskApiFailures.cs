@@ -13,15 +13,23 @@ public static class TaskApiFailures
 {
     /// <summary>Checks the status code of the answer to the action call.</summary>
     /// <param name="status">The status code of the response.</param>
-    /// <returns><see langword="null"/> for <c>200</c> and <c>202</c>, which the contract allows; otherwise the failure.</returns>
-    public static TaskCallFailure? ForStart(HttpStatusCode status) =>
-        status is HttpStatusCode.OK or HttpStatusCode.Accepted ? null : FromError(status, unknownExecution: false);
+    /// <param name="failure">The failure, when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="false"/> for <c>200</c> and <c>202</c>, which the contract allows; otherwise <see langword="true"/>.</returns>
+    public static bool TryGetStartFailure(HttpStatusCode status, [NotNullWhen(true)] out TaskCallFailure? failure)
+    {
+        failure = status is HttpStatusCode.OK or HttpStatusCode.Accepted ? null : FromError(status, unknownExecution: false);
+        return failure is not null;
+    }
 
     /// <summary>Checks the status code of the answer to the status call.</summary>
     /// <param name="status">The status code of the response.</param>
-    /// <returns><see langword="null"/> for <c>200</c>, which is the only success of the contract; otherwise the failure, where a <c>404</c> means the provider does not know the execution.</returns>
-    public static TaskCallFailure? ForStatus(HttpStatusCode status) =>
-        status == HttpStatusCode.OK ? null : FromError(status, unknownExecution: true);
+    /// <param name="failure">The failure, when this method returns <see langword="true"/>; a <c>404</c> means the provider does not know the execution.</param>
+    /// <returns><see langword="false"/> for <c>200</c>, which is the only success of the contract; otherwise <see langword="true"/>.</returns>
+    public static bool TryGetStatusFailure(HttpStatusCode status, [NotNullWhen(true)] out TaskCallFailure? failure)
+    {
+        failure = status == HttpStatusCode.OK ? null : FromError(status, unknownExecution: true);
+        return failure is not null;
+    }
 
     /// <summary>
     /// Tells whether an exception of a call is a transient failure of the provider, which the executor retries at its next poll: a network error
