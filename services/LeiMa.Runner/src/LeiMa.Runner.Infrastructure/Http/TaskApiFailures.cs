@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using LeiMa.Runner.Application.TaskExecution;
+using Polly.Timeout;
 
 namespace LeiMa.Runner.Infrastructure.Http;
 
@@ -33,7 +34,8 @@ public static class TaskApiFailures
 
     /// <summary>
     /// Tells whether an exception of a call is a transient failure of the provider, which the executor retries at its next poll: a network error
-    /// (<see cref="HttpRequestException"/>) or a timeout (<see cref="TaskCanceledException"/> with a <see cref="TimeoutException"/> inside, which is what <see cref="HttpClient"/> throws).
+    /// (<see cref="HttpRequestException"/>) or a timeout (<see cref="TimeoutRejectedException"/>, which the timeouts of the retry pipeline throw, or <see cref="TaskCanceledException"/>
+    /// with a <see cref="TimeoutException"/> inside, which is what a plain <see cref="HttpClient"/> throws).
     /// Any other exception is not recognised: a cancellation the caller asked for, an unexpected cancellation or a bug must go on to the caller as they are.
     /// </summary>
     /// <param name="exception">What the call threw.</param>
@@ -41,7 +43,7 @@ public static class TaskApiFailures
     /// <returns><see langword="true"/> for a network error or a timeout; <see langword="false"/> for any other exception.</returns>
     public static bool TryGetTransientFailure(Exception exception, [NotNullWhen(true)] out TaskCallFailure? failure)
     {
-        if (exception is HttpRequestException or TaskCanceledException { InnerException: TimeoutException })
+        if (exception is HttpRequestException or TimeoutRejectedException or TaskCanceledException { InnerException: TimeoutException })
         {
             failure = new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, "The provider could not be reached or did not answer in time.");
             return true;
