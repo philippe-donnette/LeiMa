@@ -54,10 +54,22 @@ public static class TaskClientRegistration
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,
                     Delay = RetryDelay,
+                    ShouldHandle = args => ValueTask.FromResult(IsTransient(args.Outcome)),
                     ShouldRetryAfterHeader = true,
                 })
                 .AddTimeout(AttemptTimeout));
 
         return services;
     }
+
+    /// <summary>
+    /// Tells whether an attempt is worth repeating, by the rules of <see cref="TaskApiFailures"/>, so that what is retried is what is classified as transient:
+    /// a transient status, a network error or a timeout. Everything else, such as a <c>400</c> or an unexpected exception, goes to the caller at once.
+    /// </summary>
+    /// <param name="outcome">The response of the attempt, or the exception it threw.</param>
+    /// <returns><see langword="true"/> to try again.</returns>
+    private static bool IsTransient(Outcome<HttpResponseMessage> outcome) =>
+        outcome.Exception is { } exception
+            ? TaskApiFailures.TryGetTransientFailure(exception, out _)
+            : outcome.Result is { } response && TaskApiFailures.IsTransientStatus(response.StatusCode);
 }

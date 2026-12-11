@@ -120,6 +120,47 @@ public class TaskClientRetryTests
         Assert.Equal(TaskCallFailureKind.Permanent, result.Failure!.Kind);
     }
 
+    [Theory]
+    [InlineData(408)]
+    [InlineData(429)]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(599)]
+    public async Task Start_TransientStatus_IsRetried(int status)
+    {
+        var handler = Answers(() => Answer((HttpStatusCode)status), () => Answer(HttpStatusCode.OK, """{"executionId":"e-1"}"""));
+
+        var result = await RunAsync(Client(handler).StartAsync(StartRequest(), CancellationToken.None).AsTask());
+
+        Assert.Equal("e-1", result.Value);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(409)]
+    [InlineData(418)]
+    [InlineData(600)]
+    public async Task Start_OtherStatusesThatAreNotASuccess_AreNotRetried(int status)
+    {
+        var handler = Answers(() => Answer((HttpStatusCode)status));
+
+        var result = await RunAsync(Client(handler).StartAsync(StartRequest(), CancellationToken.None).AsTask());
+
+        Assert.Single(handler.Requests);
+        Assert.Equal(TaskCallFailureKind.Permanent, result.Failure!.Kind);
+    }
+
+    [Fact]
+    public async Task Start_UnexpectedException_IsNotRetried()
+    {
+        var handler = new StubHttpHandler((_, _) => throw new InvalidOperationException("a bug"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(Client(handler).StartAsync(StartRequest(), CancellationToken.None).AsTask()));
+
+        Assert.Single(handler.Requests);
+    }
+
     [Fact]
     public async Task Start_RetryAfterHeader_IsWaitedFor()
     {

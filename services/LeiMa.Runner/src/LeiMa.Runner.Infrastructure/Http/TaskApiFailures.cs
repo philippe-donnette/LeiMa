@@ -53,6 +53,14 @@ public static class TaskApiFailures
         return false;
     }
 
+    /// <summary>
+    /// Tells whether an answer with this status is worth asking again: <c>408</c>, <c>429</c> and every <c>5xx</c>. This is the one rule for it: the classification of a failure
+    /// and the retries of the pipeline (<see cref="TaskClientRegistration"/>) both use it.
+    /// </summary>
+    /// <param name="status">The status code of the response.</param>
+    /// <returns><see langword="true"/> for a transient status.</returns>
+    public static bool IsTransientStatus(HttpStatusCode status) => (int)status is 408 or 429 or (>= 500 and <= 599);
+
     /// <summary>Classifies a status code that is not a success.</summary>
     /// <param name="status">The status code of the response.</param>
     /// <param name="unknownExecution">Whether a <c>404</c> means that the provider does not know the execution (the status call), not that the URL is wrong.</param>
@@ -66,7 +74,7 @@ public static class TaskApiFailures
             return new TaskCallFailure(TaskCallFailureKind.NotFound, TaskCallFailure.NotFoundCode, "The provider does not know the execution.");
         }
 
-        return number is 408 or 429 or (>= 500 and <= 599)
+        return IsTransientStatus(status)
             ? new TaskCallFailure(TaskCallFailureKind.Transient, TaskCallFailure.UnavailableCode, message)
             : new TaskCallFailure(TaskCallFailureKind.Permanent, TaskCallFailure.RejectedCode, message);
     }
