@@ -61,13 +61,28 @@ public sealed partial class HttpTaskClient : ITaskClient
         }
     }
 
-    /// <summary>Not written yet: the status call comes in the next piece of the story.</summary>
+    /// <summary>
+    /// Asks how an execution is going: <c>GET</c> to the status URL with the headers <c>X-Correlation-Id</c> and, when there is a token, <c>Authorization: Bearer</c>.
+    /// <c>200</c> with a <c>status</c> is a success and <c>404</c> means the provider does not know the execution.
+    /// </summary>
     /// <param name="request">The status URL of the execution and the correlation id.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>Nothing: it always throws.</returns>
-    /// <exception cref="NotImplementedException">Always.</exception>
-    public ValueTask<TaskCallResult<TaskStatusReport>> GetStatusAsync(TaskStatusRequest request, CancellationToken cancellationToken) =>
-        throw new NotImplementedException();
+    /// <returns>The report of the execution, or the failure.</returns>
+    public async ValueTask<TaskCallResult<TaskStatusReport>> GetStatusAsync(TaskStatusRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var message = await CreateAsync(HttpMethod.Get, request.StatusUrl, request.CorrelationId, cancellationToken);
+            using var response = await _http.SendAsync(message, cancellationToken);
+            LogAnswered("status", (int)response.StatusCode);
+            return await TaskApiResponseReader.ReadStatusAsync(response, cancellationToken);
+        }
+        catch (Exception exception) when (TaskApiFailures.TryGetTransientFailure(exception, out var failure))
+        {
+            LogTransient("status", exception.GetType().Name);
+            return TaskCallResult<TaskStatusReport>.Fail(failure);
+        }
+    }
 
     /// <summary>Creates a request with the headers every call has: the correlation id and, when there is a token, the bearer token.</summary>
     /// <param name="method">The HTTP method.</param>
