@@ -1,7 +1,4 @@
-using System.Net;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Infrastructure.Http;
 using LeiMa.Runner.Infrastructure.Tokens;
@@ -154,79 +151,5 @@ public class TaskApiContractTests
         }
 
         return report;
-    }
-
-    /// <summary>
-    /// A provider that follows the contract: the action endpoint starts an execution (the same one for the same <c>Idempotency-Key</c>) and answers
-    /// <c>202</c> with its <c>executionId</c>; the status endpoint says <c>Running</c> twice and then the outcome the task asked for in its parameters.
-    /// </summary>
-    private sealed class FakeProvider : HttpMessageHandler
-    {
-        private readonly Dictionary<string, string> _executionByKey = [];
-        private readonly Dictionary<string, (string Outcome, int Polls)> _executions = [];
-
-        /// <summary>Gets or sets how many requests are answered with <c>503</c> before the provider is back.</summary>
-        public int UnavailableFor { get; set; }
-
-        /// <summary>Gets or sets a value indicating whether the answers are wrong: no <c>executionId</c>, an unknown <c>status</c>.</summary>
-        public bool BreaksTheContract { get; set; }
-
-        /// <summary>Gets the number of executions that were started.</summary>
-        public int ExecutionCount => _executions.Count;
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            if (UnavailableFor > 0)
-            {
-                UnavailableFor--;
-                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            }
-
-            if (BreaksTheContract)
-            {
-                return Json(HttpStatusCode.OK, request.Method == HttpMethod.Post ? "{}" : """{"status":"Done"}""");
-            }
-
-            return request.Method == HttpMethod.Post
-                ? await StartAsync(request, cancellationToken)
-                : Poll(request.RequestUri!.Segments[^1]);
-        }
-
-        private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
-            new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-
-        private async Task<HttpResponseMessage> StartAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var key = request.Headers.GetValues("Idempotency-Key").Single();
-            if (!_executionByKey.TryGetValue(key, out var executionId))
-            {
-                var parameters = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
-                executionId = $"e-{_executions.Count + 1}";
-                _executionByKey[key] = executionId;
-                _executions[executionId] = ((string)parameters["outcome"]!, 0);
-            }
-
-            return Json(HttpStatusCode.Accepted, $$"""{"executionId":"{{executionId}}"}""");
-        }
-
-        private HttpResponseMessage Poll(string executionId)
-        {
-            if (!_executions.TryGetValue(executionId, out var execution))
-            {
-                return new HttpResponseMessage(HttpStatusCode.NotFound);
-            }
-
-            _executions[executionId] = execution with { Polls = execution.Polls + 1 };
-            if (execution.Polls < 2)
-            {
-                return Json(HttpStatusCode.OK, """{"status":"Running"}""");
-            }
-
-            return Json(
-                HttpStatusCode.OK,
-                execution.Outcome == "fail"
-                    ? """{"status":"Failed","error":{"code":"quota","message":"Out of quota"}}"""
-                    : """{"status":"Succeeded","output":{"result":"done"}}""");
-        }
     }
 }
