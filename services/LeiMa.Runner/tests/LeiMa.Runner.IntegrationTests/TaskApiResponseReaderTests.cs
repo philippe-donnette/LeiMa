@@ -45,13 +45,38 @@ public class TaskApiResponseReaderTests
     }
 
     [Fact]
-    public async Task ReadStatusAsync_Ok_GivesTheReport()
+    public async Task ReadStatusAsync_OkWithRunning_GivesARunningReport()
     {
         using var response = Response(HttpStatusCode.OK, """{ "status": "Running" }""");
 
         var result = await TaskApiResponseReader.ReadStatusAsync(response, CancellationToken.None);
 
         Assert.True(result.IsSuccess);
+        Assert.Equal(ProviderTaskState.Running, result.Value.State);
+    }
+
+    [Fact]
+    public async Task ReadStatusAsync_OkWithSucceeded_GivesTheOutputOfTheBody()
+    {
+        using var response = Response(HttpStatusCode.OK, """{ "status": "Succeeded", "output": { "id": 7 } }""");
+
+        var result = await TaskApiResponseReader.ReadStatusAsync(response, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(ProviderTaskState.Succeeded, result.Value.State);
+        Assert.Equal(7, result.Value.Output.GetProperty("id").GetInt32());
+    }
+
+    [Fact]
+    public async Task ReadStatusAsync_OkWithFailed_GivesTheErrorOfTheBody()
+    {
+        using var response = Response(HttpStatusCode.OK, """{ "status": "Failed", "error": { "code": "quota", "message": "Out of quota" } }""");
+
+        var result = await TaskApiResponseReader.ReadStatusAsync(response, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(ProviderTaskState.Failed, result.Value.State);
+        Assert.Equal("quota", result.Value.ErrorCode);
     }
 
     [Fact]
