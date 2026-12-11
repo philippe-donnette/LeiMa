@@ -21,6 +21,12 @@ public static class TaskClientRegistration
     public static readonly TimeSpan TotalTimeout = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// The largest answer of a provider that is read, in bytes. A bigger one makes the call fail with a <see cref="HttpRequestException"/>, which counts as transient,
+    /// so it is tried again and the task fails when its time is over.
+    /// </summary>
+    public const int MaxResponseBytes = 1024 * 1024;
+
+    /// <summary>
     /// Registers <see cref="HttpTaskClient"/> as the <see cref="ITaskClient"/>. A call that fails in a way worth trying again (HTTP 408, 429 and 5xx, network errors
     /// and attempts that take over <see cref="AttemptTimeout"/>) is retried <see cref="MaxRetries"/> times with exponential backoff and jitter, and a <c>Retry-After</c>
     /// header of the provider is honoured. There is no circuit breaker. A start call is retried too: the provider recognises it by its idempotency key.
@@ -33,7 +39,13 @@ public static class TaskClientRegistration
         ArgumentNullException.ThrowIfNull(services);
 
         // The pipeline below owns every timeout, so that the default 100 seconds of the HttpClient cannot cut a call with its retries short.
-        services.AddHttpClient<ITaskClient, HttpTaskClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
+        // RemoveAllLoggers drops the log lines of the client factory, which have the method and the URL of every request; HttpTaskClient logs what is safe.
+        services.AddHttpClient<ITaskClient, HttpTaskClient>(client =>
+            {
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                client.MaxResponseContentBufferSize = MaxResponseBytes;
+            })
+            .RemoveAllLoggers()
             .AddResilienceHandler("task-api", builder => builder
                 .AddTimeout(TotalTimeout)
                 .AddRetry(new HttpRetryStrategyOptions
