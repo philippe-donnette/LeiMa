@@ -34,11 +34,16 @@ public class TaskClientRetryTests
         return new StubHttpHandler((_, _) => Task.FromResult(answers[Math.Min(Interlocked.Increment(ref attempt) - 1, answers.Length - 1)]()));
     }
 
-    private ITaskClient Client(StubHttpHandler handler)
+    private ITaskClient Client(StubHttpHandler handler, TaskClientOptions? options = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(_time);
         services.AddSingleton<ITokenProvider, NoTokenProvider>();
+        if (options is not null)
+        {
+            services.AddSingleton(options);
+        }
+
         services.AddLogging();
         services.AddTaskClient();
         services.AddHttpClient<ITaskClient, HttpTaskClient>().ConfigurePrimaryHttpMessageHandler(() => handler);
@@ -159,6 +164,39 @@ public class TaskClientRetryTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(Client(handler).StartAsync(StartRequest(), CancellationToken.None).AsTask()));
 
         Assert.Single(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(4, 5)]
+    public async Task Start_ConfiguredRetries_SetTheNumberOfAttempts(int retries, int attempts)
+    {
+        var handler = Answers(() => Answer(HttpStatusCode.ServiceUnavailable));
+        var options = new TaskClientOptions(retries, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30));
+
+        var result = await RunAsync(Client(handler, options).StartAsync(StartRequest(), CancellationToken.None).AsTask());
+
+        Assert.Equal(attempts, handler.Requests.Count);
+        Assert.Equal(TaskCallFailureKind.Transient, result.Failure!.Kind);
+    }
+
+    [Fact]
+    public async Task Start_ConfiguredAttemptTimeout_CutsAnAttemptThatTakesLonger()
+    {
+        var handler = new StubHttpHandler(async (_, token) =>
+        {
+            // Answers after 10 seconds of the fake clock, which is too late for the 5 seconds below but in time for the default 30.
+            await Task.Delay(TimeSpan.FromSeconds(10), _time, token);
+            return Answer(HttpStatusCode.OK, """{"executionId":"e-1"}""");
+        });
+        var options = new TaskClientOptions(0, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5));
+
+        var cut = await RunAsync(Client(handler, options).StartAsync(StartRequest(), CancellationToken.None).AsTask());
+        var inTime = await RunAsync(Client(handler).StartAsync(StartRequest(), CancellationToken.None).AsTask());
+
+        Assert.Equal(TaskCallFailureKind.Transient, cut.Failure!.Kind);
+        Assert.Equal("e-1", inTime.Value);
     }
 
     [Fact]
