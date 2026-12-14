@@ -24,6 +24,9 @@ internal sealed class FakeProvider : HttpMessageHandler
     /// <summary>Gets or sets how many requests are answered with <c>503</c> before the provider is back.</summary>
     public int UnavailableFor { get; set; }
 
+    /// <summary>Gets or sets how many status requests (only those) are answered with <c>503</c>, so that a start can work and the polling then fail.</summary>
+    public int StatusUnavailableFor { get; set; }
+
     /// <summary>Gets or sets a value indicating whether the answers are wrong: no <c>executionId</c>, an unknown <c>status</c>.</summary>
     public bool BreaksTheContract { get; set; }
 
@@ -44,6 +47,12 @@ internal sealed class FakeProvider : HttpMessageHandler
         if (UnavailableFor > 0)
         {
             UnavailableFor--;
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }
+
+        if (StatusUnavailableFor > 0 && request.Method == HttpMethod.Get)
+        {
+            StatusUnavailableFor--;
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         }
 

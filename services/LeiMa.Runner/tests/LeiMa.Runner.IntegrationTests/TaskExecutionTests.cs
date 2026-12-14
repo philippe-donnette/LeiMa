@@ -32,6 +32,52 @@ public class TaskExecutionTests(PostgreSqlFixture postgres) : IClassFixture<Post
     }
 
     [RequiresDockerFact]
+    public async Task Task_WhoseStartFailsTransiently_SucceedsOnceTheRetriesGetThrough()
+    {
+        _provider.UnavailableFor = 2;
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal(1, _provider.ExecutionCount);
+        Assert.Equal(3, _provider.Requests.Count(request => request.Method == HttpMethod.Post));
+    }
+
+    [RequiresDockerFact]
+    public async Task Task_WhoseFirstPollFailsTransiently_IsPolledAgainAndSucceeds()
+    {
+        _provider.StatusUnavailableFor = 3;
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal(1, _provider.ExecutionCount);
+        Assert.Equal(1, _provider.Requests.Count(request => request.Method == HttpMethod.Post));
+    }
+
+    [RequiresDockerFact]
+    public async Task Retries_SendTheSameIdempotencyKeyAndCorrelationIdEveryTime()
+    {
+        _provider.UnavailableFor = 2;
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        var starts = _provider.Requests.Where(request => request.Method == HttpMethod.Post).ToList();
+        Assert.Equal(3, starts.Count);
+        Assert.All(starts, start => Assert.Equal($"{task.Id}:1", start.IdempotencyKey));
+        Assert.All(_provider.Requests, request => Assert.Equal($"{jobId}-1-1", request.CorrelationId));
+    }
+
+    [RequiresDockerFact]
     public async Task Task_WhoseExecutionFails_IsStoredFailedWithTheProvidersCodeAndMessage()
     {
         await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
