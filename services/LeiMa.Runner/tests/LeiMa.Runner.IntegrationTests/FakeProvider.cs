@@ -4,6 +4,13 @@ using System.Text.Json.Nodes;
 
 namespace LeiMa.Runner.IntegrationTests;
 
+/// <summary>A request the <see cref="FakeProvider"/> received: its method and address, and the idempotency key and correlation id headers, if sent.</summary>
+/// <param name="Method">The HTTP method.</param>
+/// <param name="Uri">The address.</param>
+/// <param name="IdempotencyKey">The <c>Idempotency-Key</c> header.</param>
+/// <param name="CorrelationId">The <c>X-Correlation-Id</c> header.</param>
+internal sealed record ProviderRequest(HttpMethod Method, Uri Uri, string? IdempotencyKey, string? CorrelationId);
+
 /// <summary>
 /// A provider that follows the contract: the action endpoint starts an execution (the same one for the same <c>Idempotency-Key</c>) and answers
 /// <c>202</c> with its <c>executionId</c>; the status endpoint says <c>Running</c> twice and then the outcome the task asked for in its parameters.
@@ -22,8 +29,17 @@ internal sealed class FakeProvider : HttpMessageHandler
     /// <summary>Gets the number of executions that were started.</summary>
     public int ExecutionCount => _executions.Count;
 
+    /// <summary>Gets every request the provider received, in order, with the headers the contract names.</summary>
+    public List<ProviderRequest> Requests { get; } = [];
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        Requests.Add(new ProviderRequest(
+            request.Method,
+            request.RequestUri!,
+            request.Headers.TryGetValues("Idempotency-Key", out var key) ? key.Single() : null,
+            request.Headers.TryGetValues("X-Correlation-Id", out var correlationId) ? correlationId.Single() : null));
+
         if (UnavailableFor > 0)
         {
             UnavailableFor--;
