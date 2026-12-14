@@ -13,6 +13,9 @@ builder.Services.AddRunnerInfrastructure();
 builder.Services.AddValidatedOptions<RunnerLimitsOptions>(builder.Configuration, RunnerLimitsOptions.SectionName);
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToLimits());
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerLimitsOptions>>().Value.ToJobListLimits());
+builder.Services.AddValidatedOptions<RunnerExecutionOptions>(builder.Configuration, RunnerExecutionOptions.SectionName);
+builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerExecutionOptions>>().Value.ToExecutionOptions());
+builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerExecutionOptions>>().Value.ToClientOptions());
 builder.Services.AddValidatedOptions<TaskTypesOptions>(builder.Configuration, TaskTypesOptions.SectionName);
 builder.Services.AddSingleton<IValidateOptions<TaskTypesOptions>, TaskTypesOptions.Validator>();
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<TaskTypesOptions>>().Value
