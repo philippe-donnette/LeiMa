@@ -29,6 +29,7 @@ public class TaskExecutionTests(PostgreSqlFixture postgres) : IClassFixture<Post
         Assert.NotNull(task.StartedAt);
         Assert.NotNull(task.FinishedAt);
         Assert.Equal(1, _provider.ExecutionCount);
+        Assert.Equal(3, _provider.Requests.Count(request => request.Method == HttpMethod.Get));
     }
 
     [RequiresDockerFact]
@@ -59,6 +60,9 @@ public class TaskExecutionTests(PostgreSqlFixture postgres) : IClassFixture<Post
         Assert.Equal(JobTaskStatus.Succeeded, task.Status);
         Assert.Equal(1, _provider.ExecutionCount);
         Assert.Equal(1, _provider.Requests.Count(request => request.Method == HttpMethod.Post));
+
+        // The failed poll used its 3 attempts, then the polls said Running, Running and Succeeded.
+        Assert.Equal(6, _provider.Requests.Count(request => request.Method == HttpMethod.Get));
     }
 
     [RequiresDockerFact]
