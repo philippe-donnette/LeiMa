@@ -39,6 +39,10 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     public T GetRequiredService<T>()
         where T : notnull => _factory.Services.GetRequiredService<T>();
 
+    /// <summary>Creates a scope of the Api's container, for the services that live per scope, such as the use cases and the task executor.</summary>
+    /// <returns>The scope; dispose it when done.</returns>
+    public AsyncServiceScope CreateScope() => _factory.Services.CreateAsyncScope();
+
     /// <summary>The task types the Api knows by default in tests: the ones the tests put in their jobs. Real types come from <c>Runner:TaskTypes</c>.</summary>
     private static readonly string[] DefaultTaskTypes = ["a", "b", "c", "t", "x", "y", "provider.list", "provider.ping", "provider.sync"];
 

@@ -1,9 +1,12 @@
 using LeiMa.Common.AspNetCore;
 using LeiMa.Runner.Api;
 using LeiMa.Runner.Application.Jobs;
+using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Application.TaskTypes;
 using LeiMa.Runner.Domain;
 using LeiMa.Runner.Infrastructure;
+using LeiMa.Runner.Infrastructure.Http;
+using LeiMa.Runner.Infrastructure.Tokens;
 using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -25,6 +28,11 @@ builder.Services.AddScoped<CreateJob>();
 builder.Services.AddScoped<GetJob>();
 builder.Services.AddScoped<ListJobs>();
 builder.Services.AddScoped<DeleteJob>();
+
+// Task execution: the client calls the providers (it takes the TaskClientOptions registered above); there is no identity service yet, so no provider gets a token (ADR 0004).
+builder.Services.AddSingleton<ITokenProvider, NoTokenProvider>();
+builder.Services.AddTaskClient();
+builder.Services.AddScoped<TaskExecutor>();
 
 var app = builder.Build();
 
