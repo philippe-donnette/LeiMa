@@ -147,7 +147,7 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     }
 
     /// <summary>Creates a job with one <c>provider.sync</c> task whose parameters tell the <see cref="FakeProvider"/> how the execution ends.</summary>
-    /// <param name="outcome">What the fake provider does: <c>succeed</c> or <c>fail</c>.</param>
+    /// <param name="outcome">What the fake provider does: <c>succeed</c>, <c>fail</c>, <c>never</c> or <c>reject</c>.</param>
     /// <param name="timeoutSeconds">The timeout of the task, or <see langword="null"/> for the task type's default.</param>
     /// <returns>The id of the new job.</returns>
     public async Task<Guid> CreateTaskJobAsync(string outcome = "succeed", int? timeoutSeconds = null)

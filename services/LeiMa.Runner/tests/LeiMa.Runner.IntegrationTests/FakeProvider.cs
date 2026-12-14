@@ -13,7 +13,8 @@ internal sealed record ProviderRequest(HttpMethod Method, Uri Uri, string? Idemp
 
 /// <summary>
 /// A provider that follows the contract: the action endpoint starts an execution (the same one for the same <c>Idempotency-Key</c>) and answers
-/// <c>202</c> with its <c>executionId</c>; the status endpoint says <c>Running</c> twice and then the outcome the task asked for in its parameters.
+/// <c>202</c> with its <c>executionId</c>; the status endpoint says <c>Running</c> twice and then the outcome the task asked for in its parameters:
+/// <c>succeed</c>, <c>fail</c>, <c>never</c> (it stays <c>Running</c> forever) or <c>reject</c> (the start is answered with <c>400</c>).
 /// </summary>
 internal sealed class FakeProvider : HttpMessageHandler
 {
@@ -65,9 +66,15 @@ internal sealed class FakeProvider : HttpMessageHandler
         if (!_executionByKey.TryGetValue(key, out var executionId))
         {
             var parameters = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
+            var outcome = (string)parameters["outcome"]!;
+            if (outcome == "reject")
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            }
+
             executionId = $"e-{_executions.Count + 1}";
             _executionByKey[key] = executionId;
-            _executions[executionId] = ((string)parameters["outcome"]!, 0);
+            _executions[executionId] = (outcome, 0);
         }
 
         return Json(HttpStatusCode.Accepted, $$"""{"executionId":"{{executionId}}"}""");
@@ -81,7 +88,7 @@ internal sealed class FakeProvider : HttpMessageHandler
         }
 
         _executions[executionId] = execution with { Polls = execution.Polls + 1 };
-        if (execution.Polls < 2)
+        if (execution.Polls < 2 || execution.Outcome == "never")
         {
             return Json(HttpStatusCode.OK, """{"status":"Running"}""");
         }

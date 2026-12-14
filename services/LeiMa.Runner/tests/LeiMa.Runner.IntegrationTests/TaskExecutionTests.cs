@@ -1,4 +1,5 @@
 using LeiMa.Common.Testing;
+using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Domain;
 
 namespace LeiMa.Runner.IntegrationTests;
@@ -28,5 +29,53 @@ public class TaskExecutionTests(PostgreSqlFixture postgres) : IClassFixture<Post
         Assert.NotNull(task.StartedAt);
         Assert.NotNull(task.FinishedAt);
         Assert.Equal(1, _provider.ExecutionCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task Task_WhoseExecutionFails_IsStoredFailedWithTheProvidersCodeAndMessage()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync("fail");
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal("quota", task.ErrorCode);
+        Assert.Equal("Out of quota", task.ErrorMessage);
+        Assert.Null(task.Output);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.NotNull(task.FinishedAt);
+    }
+
+    [RequiresDockerFact]
+    public async Task Task_WhoseStartIsRejected_FailsAtOnceWithoutRetryingOrExecuting()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync("reject");
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskCallFailure.RejectedCode, task.ErrorCode);
+        Assert.Null(task.ExecutionId);
+        Assert.Single(_provider.Requests);
+        Assert.Equal(0, _provider.ExecutionCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task Task_ThatNeverFinishes_FailsWithTimedOutOnceItsTimeoutHasPassed()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync("never", timeoutSeconds: 30);
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Failed, task.Status);
+        Assert.Equal(TaskFailureCodes.TimedOut, task.ErrorCode);
+        Assert.True(task.FinishedAt - task.StartedAt >= TimeSpan.FromSeconds(30));
+        Assert.Equal("e-1", task.ExecutionId);
     }
 }
