@@ -54,8 +54,10 @@ public class RunnerExecutionOptionsTests(PostgreSqlFixture postgres)
 
         Assert.Empty(Check(lowest));
         Assert.Empty(Check(highest));
-        _ = lowest.ToClientOptions();
-        _ = highest.ToClientOptions();
+        Assert.Equal(1, lowest.ToExecutionOptions().MaxOutputBytes);
+        Assert.Equal(new TaskClientOptions(0, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)), lowest.ToClientOptions());
+        Assert.Equal(TaskClientRegistration.MaxResponseBytes, highest.ToExecutionOptions().MaxOutputBytes);
+        Assert.Equal(new TaskClientOptions(TaskClientOptions.MaxRetriesLimit, TaskClientOptions.LongestTime, TaskClientOptions.LongestTime), highest.ToClientOptions());
     }
 
     [Theory]
