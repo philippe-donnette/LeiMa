@@ -1,11 +1,16 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using LeiMa.Common;
 using LeiMa.Common.Testing;
 using LeiMa.Runner.Application.Repository;
+using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Domain;
 using LeiMa.Runner.Infrastructure;
+using LeiMa.Runner.Infrastructure.Http;
 using LeiMa.Runner.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -51,23 +56,33 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:Limits:MaxTasksPerJob</c>.</param>
     /// <returns>The host; dispose it when done.</returns>
     public static Task<RunnerApiHost> CreateAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings) =>
-        StartAsync(postgres, DefaultTaskTypes, settings);
+        StartAsync(postgres, DefaultTaskTypes, settings, null);
+
+    /// <summary>Starts the Api like <see cref="CreateAsync"/>, but its task client talks to the given fake provider instead of the network.</summary>
+    /// <param name="postgres">The shared PostgreSQL fixture.</param>
+    /// <param name="provider">The fake provider that answers the task action and status calls.</param>
+    /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:Execution:RetryDelaySeconds</c>.</param>
+    /// <returns>The host; dispose it when done.</returns>
+    public static Task<RunnerApiHost> CreateWithProviderAsync(PostgreSqlFixture postgres, FakeProvider provider, params (string Key, string Value)[] settings) =>
+        StartAsync(postgres, DefaultTaskTypes, settings, provider);
 
     /// <summary>Starts the Api like <see cref="CreateAsync"/>, but with no task types configured except the ones in the settings.</summary>
     /// <param name="postgres">The shared PostgreSQL fixture.</param>
     /// <param name="settings">Configuration values that replace the Api's, such as <c>Runner:TaskTypes:0:Type</c>.</param>
     /// <returns>The host; dispose it when done.</returns>
     public static Task<RunnerApiHost> CreateWithoutTaskTypesAsync(PostgreSqlFixture postgres, params (string Key, string Value)[] settings) =>
-        StartAsync(postgres, [], settings);
+        StartAsync(postgres, [], settings, null);
 
     /// <summary>Starts the Api on a new database, with the given task types configured first and the settings applied after them.</summary>
     /// <param name="postgres">The shared PostgreSQL fixture.</param>
     /// <param name="taskTypes">The names of the task types to configure, each with placeholder URLs.</param>
     /// <param name="settings">Configuration values that replace the Api's.</param>
+    /// <param name="provider">The fake provider the task client talks to, or <see langword="null"/> for the real network.</param>
     /// <returns>The host.</returns>
-    private static async Task<RunnerApiHost> StartAsync(PostgreSqlFixture postgres, string[] taskTypes, (string Key, string Value)[] settings)
+    private static async Task<RunnerApiHost> StartAsync(
+        PostgreSqlFixture postgres, string[] taskTypes, (string Key, string Value)[] settings, FakeProvider? provider)
     {
-        var factory = new LeiMaWebApplicationFactory<Program>()
+        var factory = new ProviderApiFactory(provider)
             .WithSetting($"ConnectionStrings:{DependencyInjection.ConnectionStringName}", await postgres.CreateDatabaseAsync());
         for (var index = 0; index < taskTypes.Length; index++)
         {
@@ -131,6 +146,57 @@ internal sealed class RunnerApiHost : IAsyncDisposable
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
     }
 
+    /// <summary>Creates a job with one <c>provider.sync</c> task whose parameters tell the <see cref="FakeProvider"/> how the execution ends.</summary>
+    /// <param name="outcome">What the fake provider does: <c>succeed</c>, <c>fail</c>, <c>never</c> or <c>reject</c>.</param>
+    /// <param name="timeoutSeconds">The timeout of the task, or <see langword="null"/> for the task type's default.</param>
+    /// <returns>The id of the new job.</returns>
+    public async Task<Guid> CreateTaskJobAsync(string outcome = "succeed", int? timeoutSeconds = null)
+    {
+        var job = new { name = "Execution", tasks = new[] { new { taskType = "provider.sync", parameters = new { outcome }, timeoutSeconds } } };
+        using var response = await Client.PostAsJsonAsync("/jobs", job);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    /// <summary>
+    /// Runs the task executor on one task, like a worker would, and lets the fake clock run one second at a time until it is done, so that the polling
+    /// waits and the retries take no real time.
+    /// </summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task in the job.</param>
+    /// <returns>The result of the executor; the state of the task is in <see cref="LoadJobAsync"/>.</returns>
+    public async Task<Result> ExecuteTaskAsync(Guid jobId, int position = 1)
+    {
+        await using var scope = CreateScope();
+        var execution = scope.ServiceProvider.GetRequiredService<TaskExecutor>().ExecuteAsync(jobId, position, CancellationToken.None);
+        while (!execution.IsCompleted)
+        {
+            Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(1);
+        }
+
+        return await execution;
+    }
+
+    /// <summary>Puts a pending task in the state a stopped Runner leaves it in: <c>Running</c>, with the execution id if the provider had given one.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task in the job.</param>
+    /// <param name="executionId">The execution id to store, or <see langword="null"/> if the Runner stopped before it got one.</param>
+    /// <returns>A task that completes when the state is saved.</returns>
+    public async Task MarkTaskRunningAsync(Guid jobId, int position = 1, string? executionId = null)
+    {
+        await using var scope = CreateScope();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
+        var task = (await jobs.GetAsync(jobId, CancellationToken.None))!.Tasks.Single(candidate => candidate.Position == position);
+        Assert.True(task.Start(Now).IsSuccess);
+        if (executionId is not null)
+        {
+            Assert.True(task.SetExecutionId(executionId).IsSuccess);
+        }
+
+        Assert.True((await jobs.SaveChangesAsync(CancellationToken.None)).IsSuccess);
+    }
+
     /// <summary>Counts the jobs in the database.</summary>
     /// <returns>The number of jobs.</returns>
     public async Task<int> CountJobsAsync()
@@ -144,5 +210,20 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     {
         Client.Dispose();
         await _factory.DisposeAsync();
+    }
+
+    /// <summary>The Api factory that, when it has a fake provider, makes the task client talk to it instead of the network.</summary>
+    private sealed class ProviderApiFactory(FakeProvider? provider) : LeiMaWebApplicationFactory<Program>
+    {
+        /// <inheritdoc />
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            if (provider is not null)
+            {
+                builder.ConfigureTestServices(services =>
+                    services.AddHttpClient<ITaskClient, HttpTaskClient>().ConfigurePrimaryHttpMessageHandler(() => provider));
+            }
+        }
     }
 }
