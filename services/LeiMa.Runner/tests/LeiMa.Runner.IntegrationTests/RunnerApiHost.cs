@@ -178,6 +178,25 @@ internal sealed class RunnerApiHost : IAsyncDisposable
         return await execution;
     }
 
+    /// <summary>Puts a pending task in the state a stopped Runner leaves it in: <c>Running</c>, with the execution id if the provider had given one.</summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="position">The position of the task in the job.</param>
+    /// <param name="executionId">The execution id to store, or <see langword="null"/> if the Runner stopped before it got one.</param>
+    /// <returns>A task that completes when the state is saved.</returns>
+    public async Task MarkTaskRunningAsync(Guid jobId, int position = 1, string? executionId = null)
+    {
+        await using var scope = CreateScope();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
+        var task = (await jobs.GetAsync(jobId, CancellationToken.None))!.Tasks.Single(candidate => candidate.Position == position);
+        Assert.True(task.Start(Now).IsSuccess);
+        if (executionId is not null)
+        {
+            Assert.True(task.SetExecutionId(executionId).IsSuccess);
+        }
+
+        Assert.True((await jobs.SaveChangesAsync(CancellationToken.None)).IsSuccess);
+    }
+
     /// <summary>Counts the jobs in the database.</summary>
     /// <returns>The number of jobs.</returns>
     public async Task<int> CountJobsAsync()

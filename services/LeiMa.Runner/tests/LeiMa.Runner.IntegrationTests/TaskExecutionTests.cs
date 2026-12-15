@@ -33,6 +33,59 @@ public class TaskExecutionTests(PostgreSqlFixture postgres) : IClassFixture<Post
     }
 
     [RequiresDockerFact]
+    public async Task RunningTask_WithAnExecutionId_IsOnlyPolledAndNeverStartedAgain()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+        var executionId = _provider.Seed("an-earlier-key");
+        await api.MarkTaskRunningAsync(jobId, executionId: executionId);
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal(executionId, task.ExecutionId);
+        Assert.DoesNotContain(_provider.Requests, request => request.Method == HttpMethod.Post);
+        Assert.All(_provider.Requests, request => Assert.EndsWith($"/{executionId}", request.Uri.AbsolutePath));
+        Assert.Equal(1, _provider.ExecutionCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task RunningTask_WithoutAnExecutionId_StartsAgainWithTheSameKeyAndGetsTheExecutionItAlreadyHas()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+        var taskId = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks).Id;
+        var executionId = _provider.Seed($"{taskId}:1");
+        await api.MarkTaskRunningAsync(jobId);
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal(executionId, task.ExecutionId);
+        var start = Assert.Single(_provider.Requests, request => request.Method == HttpMethod.Post);
+        Assert.Equal($"{taskId}:1", start.IdempotencyKey);
+        Assert.Equal(1, _provider.ExecutionCount);
+    }
+
+    [RequiresDockerFact]
+    public async Task RunningTask_WithoutAnExecutionId_ThatTheProviderNeverGot_StartsOneNormally()
+    {
+        await using var api = await RunnerApiHost.CreateWithProviderAsync(postgres, _provider);
+        var jobId = await api.CreateTaskJobAsync();
+        await api.MarkTaskRunningAsync(jobId);
+
+        await api.ExecuteTaskAsync(jobId);
+
+        var task = Assert.Single((await api.LoadJobAsync(jobId))!.Tasks);
+        Assert.Equal(JobTaskStatus.Succeeded, task.Status);
+        Assert.Equal("e-1", task.ExecutionId);
+        Assert.Single(_provider.Requests, request => request.Method == HttpMethod.Post);
+        Assert.Equal(1, _provider.ExecutionCount);
+    }
+
+    [RequiresDockerFact]
     public async Task Task_WhoseStartFailsTransiently_SucceedsOnceTheRetriesGetThrough()
     {
         _provider.UnavailableFor = 2;

@@ -36,6 +36,18 @@ internal sealed class FakeProvider : HttpMessageHandler
     /// <summary>Gets every request the provider received, in order, with the headers the contract names.</summary>
     public List<ProviderRequest> Requests { get; } = [];
 
+    /// <summary>Makes the provider already know an execution, as if an earlier start call had reached it before the Runner stopped.</summary>
+    /// <param name="idempotencyKey">The key of the earlier start call; a start with the same key gets this execution back.</param>
+    /// <param name="outcome">How the execution ends, as in the parameters of a task.</param>
+    /// <returns>The id of the execution.</returns>
+    public string Seed(string idempotencyKey, string outcome = "succeed")
+    {
+        var executionId = $"e-{_executions.Count + 1}";
+        _executionByKey[idempotencyKey] = executionId;
+        _executions[executionId] = (outcome, 0);
+        return executionId;
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Requests.Add(new ProviderRequest(
