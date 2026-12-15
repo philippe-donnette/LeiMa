@@ -223,6 +223,55 @@ flowchart LR
     P -->|"definition (later)"| X["task execution (#48)"]
 ```
 
+### Task API contract (for providers)
+Every provider API that runs tasks must follow this contract (ADR 0004); one that does not needs an adapter in front of it. Runner owns the contract and publishes it here, never in a shared package. The two URLs of a task type come from its configuration ([Task types](#task-types-configuration)).
+
+**Action call** starts the task: `POST` to the task type's `ActionUrl`, body = the task's `parameters` (placeholders already resolved).
+
+| Header | Value |
+|---|---|
+| `Idempotency-Key` | `<taskId>:<run>`. The same for every retry, resume and takeover of one run of a task, and new only after a restart (the run number grows) |
+| `X-Correlation-Id` | `<jobId>-<position>-<run>`. The same for every call of one run of a task; different per task and per run |
+| `Authorization` | `Bearer <token>`, only when the token provider gives one (none yet: story #54) |
+
+- Success is `200` or `202` with `{ "executionId": "<string>" }` (1 to 200 characters, kept as sent).
+- The provider must remember each key with its `executionId`: a call with a key it knows starts nothing and returns the stored `executionId`. The same key with a different body should be refused (`422`). Keys are kept at least as long as the longest task timeout, plus a margin.
+
+**Status call** asks how the execution is going: `GET` to the `StatusUrl` with `{executionId}` filled in, with the same `X-Correlation-Id` and `Authorization` headers. Success is `200` with:
+```json
+{ "status": "Running" }
+{ "status": "Succeeded", "output": { "items": [ { "id": "c-101" } ] } }
+{ "status": "Failed", "error": { "code": "quota", "message": "Out of quota" } }
+```
+- `status` is required and compared exactly. `output` is optional (a missing one is stored as JSON `null`, so a task that only reports success, like a ping, is valid) and any JSON value is accepted, up to `Runner:Execution:MaxOutputBytes`. `error` and its two fields are optional; a `Failed` without a code is stored with the code `Unknown`.
+- A `404` means the provider does not know the execution.
+
+**What Runner does with an answer.** Calls are retried by the HTTP resilience handler with exponential backoff and jitter (settings under [Execution](#execution-configuration)); `Retry-After` is honoured.
+
+| Answer | Class | Result |
+|---|---|---|
+| `200`/`202` with an `executionId` (start), `200` with a valid `status` (status call) | success | the task goes on |
+| `408`, `429`, any `5xx`, a network error or a call timeout | transient | the call is retried; if it still fails: the start call fails the task with `provider.unavailable`, while a status call is asked again at the next poll |
+| any other status (400, 401, 403, 404 on the start call, 422, ...) | permanent | not retried; the task fails with `provider.rejected` |
+| `404` on the status call | unknown execution | the task fails with `ExecutionNotFound` |
+| `200` whose body breaks the contract (not a JSON object, no valid `executionId` or `status`) | permanent | the task fails with `provider.invalid_response` |
+| `Failed` with an `error` | the provider's own failure | the task fails with the provider's `code` and `message` |
+
+Failure messages and logs hold status numbers and codes only, never the URL, the headers, the body or the text of an exception (they can hold sensitive data).
+
+```mermaid
+sequenceDiagram
+    participant R as Runner
+    participant P as Provider task API
+    R->>P: POST ActionUrl + parameters (Idempotency-Key, X-Correlation-Id)
+    P-->>R: 202 { executionId }
+    loop every polling interval until finished or timeout
+        R->>P: GET StatusUrl (executionId)
+        P-->>R: 200 { status: Running }
+    end
+    P-->>R: 200 { status: Succeeded, output } or { status: Failed, error }
+```
+
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
 
