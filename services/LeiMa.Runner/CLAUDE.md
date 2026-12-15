@@ -272,6 +272,39 @@ sequenceDiagram
     P-->>R: 200 { status: Succeeded, output } or { status: Failed, error }
 ```
 
+### Task execution
+`TaskExecutor` (Application, `TaskExecution/` folder) runs **one task**: `ExecuteAsync(jobId, position, cancellationToken)`. Nothing calls it in production yet: the claim loop and the job runner that run tasks in order are stories #49 to #52, so today only the integration tests (`TaskExecutionTests`, against a fake provider) run it.
+
+- **Pending task:** it is marked `Running` and saved first, so `StartedAt` is the time the Runner began. Then the action call is made, the `executionId` is saved, and the status is polled.
+- **Running task** (the Runner stopped while it ran): `StartedAt` is kept, so the timeout still counts from the first start. A task **with** an `executionId` is only polled, the action is not called again. A task **without** one repeats the action call with the same `Idempotency-Key`, so a provider that did get the first call returns the same execution.
+- **Finished task:** nothing happens and the result is success.
+- **Polling** waits the task type's `PollingIntervalSeconds` before every status call. The interval is fixed: backing it off up to a maximum (ADR 0004) is a later refinement.
+- **Result of `ExecuteAsync`:** success once the task is saved as `Succeeded` **or** `Failed` (a failed task is not an error of the executor; read the task). An error is returned for `job.not_found`, `task.not_found`, a move the task does not allow (`task.invalid_state`) and a save that lost against another writer (`job.concurrency_conflict`).
+
+| The task fails with | When |
+|---|---|
+| the provider's `code` (`Unknown` if it sent none) | the status call says `Failed` |
+| `task.type_unknown` | the task type is no longer configured |
+| `provider.unavailable`, `provider.rejected`, `provider.invalid_response` | the action call fails, or a status call fails permanently (see the [contract](#task-api-contract-for-providers)) |
+| `ExecutionNotFound` | the status call says the execution is unknown (`404`) |
+| `TimedOut` | the deadline passed and the provider has not finished (or did not answer) |
+| `OutputTooLarge` | the output is over `Runner:Execution:MaxOutputBytes` |
+
+**Timeout:** the task's own `timeoutSeconds`, else the task type's default. It runs from the saved `StartedAt` and covers the action call and the polling. It is checked after each poll that says `Running` or fails transiently, so it is noticed one polling interval late at most, and a provider that finishes at the deadline still counts. It is never retried.
+
+**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Running: started (StartedAt, saved first)
+    Running --> Running: executionId saved, then polled
+    Running --> Succeeded: provider says Succeeded (output stored)
+    Running --> Failed: provider failure, rejected call, unknown execution, timeout, output too large
+    Succeeded --> [*]
+    Failed --> [*]
+```
+
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
 
