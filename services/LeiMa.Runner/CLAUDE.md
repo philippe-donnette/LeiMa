@@ -286,23 +286,20 @@ sequenceDiagram
 | the provider's `code` (`Unknown` if it sent none) | the status call says `Failed` |
 | `task.type_unknown` | the task type is no longer configured |
 | `provider.unavailable`, `provider.rejected`, `provider.invalid_response` | the action call fails, or a status call fails permanently (see the [contract](#task-api-contract-for-providers)) |
-| `ExecutionNotFound` | the status call says the execution is unknown (`404`) |
+| `ExecutionNotFound` | the **status** call answers `404`: the provider does not know the execution (a `404` on the start call is `provider.rejected`) |
 | `TimedOut` | the deadline passed and the provider has not finished (or did not answer) |
 | `OutputTooLarge` | the output is over `Runner:Execution:MaxOutputBytes` |
 
 **Timeout:** the task's own `timeoutSeconds`, else the task type's default. It runs from the saved `StartedAt` and covers the action call and the polling. It is checked after each poll that says `Running` or fails transiently, so it is noticed one polling interval late at most, and a provider that finishes at the deadline still counts. It is never retried.
+The time is wall-clock time, also while the Runner is down: after a long stop the resumed task asks the provider first. A task the provider finished meanwhile counts as finished, but one that still says `Running` fails with `TimedOut` at once, even if the provider is fine. Pausing the clock during downtime would need more state and is not done.
 
-**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
+**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now (ADR 0004: a worker that lost its job writes nothing further), and a second save of our stale copy would hit the same conflict. The executor does not retry: the task stays as last saved (`Running`, with its `executionId` if one was saved) and the caller, the job runner of #49 to #52, decides, so the task is resumed when its job is claimed again. A technical save failure (the database is down) is an exception, not a returned error: EF's retry strategy tries first, and if it still throws the task is likewise left `Running` and resumed later. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending
-    Pending --> Running: started (StartedAt, saved first)
-    Running --> Running: executionId saved, then polled
-    Running --> Succeeded: provider says Succeeded (output stored)
-    Running --> Failed: provider failure, rejected call, unknown execution, timeout, output too large
-    Succeeded --> [*]
-    Failed --> [*]
+flowchart LR
+    P["Pending"] -->|"started:<br/>StartedAt saved first"| R["Running<br/>executionId saved, then polled"]
+    R -->|"provider says Succeeded:<br/>output stored"| S["Succeeded"]
+    R -->|"provider failure, rejected call,<br/>unknown execution, timeout,<br/>output too large"| F["Failed"]
 ```
 
 ### Limits (configuration)
