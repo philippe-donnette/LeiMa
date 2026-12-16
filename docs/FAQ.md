@@ -205,3 +205,27 @@ Someone changed the job between the moment the Api loaded it and the moment it s
 **Cause:** an entry of `Runner:TaskTypes` is wrong; the message says which one (by position and type) and what is wrong, such as a missing `ActionUrl`, a `StatusUrl` without `{executionId}`, a URL with credentials, a duplicate type or a `DefaultTimeoutSeconds` above `Runner:Limits:MaxTaskTimeoutSeconds`. The first wrong entry is reported. URLs are not repeated in the message.
 
 **Fix:** correct the entry; see the table in the Runner `CLAUDE.md` (Task types). In a list set through environment variables the position is the number in the name (`Runner__TaskTypes__1__...` is `Runner:TaskTypes:1`).
+
+### A task fails with `provider.invalid_response`
+**Cause:** the provider answered `200` or `202`, but the body does not follow the [task API contract](../services/LeiMa.Runner/CLAUDE.md#task-api-contract-for-providers): it is not a JSON object, the start answer has no `executionId` of 1 to 200 characters, or the status answer has no `status` that is exactly `Running`, `Succeeded` or `Failed` (compared exactly, so `succeeded` is refused). The failure is permanent and is not retried, because asking again would give the same answer. The message never repeats the body (it comes from outside and can hold sensitive data).
+
+**Fix:** correct the provider, or put an adapter in front of it. To see what it sends, call it yourself with the same headers; Runner does not log bodies.
+
+### A task fails with `provider.unavailable`, `provider.rejected`, `ExecutionNotFound` or `TimedOut`
+**Cause:** the code says which rule ended the task; the table in the Runner `CLAUDE.md` ([Task execution](../services/LeiMa.Runner/CLAUDE.md#task-execution)) has all of them.
+- `provider.unavailable`: the start call kept failing transiently (`408`, `429`, `5xx`, a network error or a timeout) through all its retries.
+- `provider.rejected`: any other non-success status; the message has the number. A `404` on the start call is this one, not `ExecutionNotFound`.
+- `ExecutionNotFound`: the status call answered `404`, so the provider does not know the execution (it forgot it, or the Runner asked for the wrong one).
+- `TimedOut`: the task did not finish within its `timeoutSeconds` (or its task type's default), counted from the first start and also while the Runner was down. A provider that is only slow needs a longer timeout on the task.
+
+**Fix:** read the code and the status number in the task's error code and message (the `job_tasks` table; `GET /jobs/{id}` does not return them yet), then check the provider for that status. The settings that govern retries are in [Execution configuration](../services/LeiMa.Runner/CLAUDE.md#execution-configuration).
+
+### A test of the task executor never finishes
+**Cause:** the executor waits the task type's polling interval on the injected `TimeProvider`, which in the integration tests is a fake clock that only moves when the test moves it. Retry waits of the HTTP client use the same clock.
+
+**Fix:** run the task with `RunnerApiHost.ExecuteTaskAsync`, which advances the fake clock one second at a time while the executor runs. A test that calls the executor itself must do the same (`Advance` in a loop with a short real `Task.Delay`).
+
+### The tests pass after a change, but they ran the old code
+**Cause:** a compile error in a test file (for example a missing `using`) makes `dotnet test` stop at the build, but a filter on the output such as `grep Passed` can still show the results of the last successful run.
+
+**Fix:** read the build output before the test result, or search for `error` as well as `Passed`. A failing build never counts as a pass.
