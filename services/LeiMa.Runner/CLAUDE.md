@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence, job creation, reading, deleting and task types (Stories #36, #41, #42, #43, #45 and #46). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}` and the configured task types (`ITaskProvider`) exist; the other job features (update, execution, control, authorization) are in the backlog (stories #44 and #47 to #54).
+**State:** skeleton, persistence, job creation, reading, deleting, task types and executing one task (Stories #36, #41, #42, #43, #45, #46 and #48). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}`, the configured task types (`ITaskProvider`), the task API contract, the HTTP task client with its retries and the `TaskExecutor` (run by the integration tests only) exist; the other job features (update, the job runner that claims and runs jobs, control, authorization) are in the backlog (stories #44, #47 and #49 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -314,6 +314,29 @@ Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration sour
 
 The first two become `JobLimits`, which the domain applies; `MaxPageSize` becomes `JobListLimits` (Application); the body limit is an HTTP concern and stays in the Api (`RequestBodyLimit` endpoint metadata, since `[RequestSizeLimit]` takes only constants).
 
+### Execution configuration
+Read from `Runner:Execution` (`appsettings.json` in the Api, any configuration source can override; the section lists the defaults and a test keeps the file equal to the class). Out-of-range values stop the service at startup.
+
+| Key | Default | Allowed | Applies to |
+|---|---|---|---|
+| `MaxOutputBytes` | 1048576 | 1 to 1048576 | the output of a task; a larger one fails the task with `OutputTooLarge` |
+| `MaxRetries` | 2 | 0 to 10 | retries of one call after the first attempt (0 = no retry) |
+| `RetryDelaySeconds` | 1 | 1 to 600 | the delay before the first retry; it doubles for each next one, with jitter |
+| `AttemptTimeoutSeconds` | 30 | 1 to 600 | one attempt of a call; a provider that takes longer is treated like one that is not reachable (transient) |
+
+- **One call** (an action or a status call) may take at most `AttemptTimeout × (MaxRetries + 1) + RetryDelay × (2^MaxRetries − 1) × 2`: every attempt at its timeout, plus twice the backoff (the second time is the room for jitter). That is 96 seconds with the defaults. This total also ends a wait that a very long `Retry-After` of the provider would make: the call then fails as transient.
+- **A response larger than 1 MiB** is read no further and counts as a transient failure of the call (so it is retried, then fails or is polled again like any unreachable provider). The limit is fixed, not configured.
+- **Logging:** the client factory's own log lines are switched off (`RemoveAllLoggers`), because they hold the method and the URL of every request, and URLs and headers can hold secrets. The task client logs what is safe: the kind of call, the status code and the type of the exception, never a URL, header, body or the text of an exception. A test checks that no URL reaches the logs.
+- The polling interval and the task timeout are not here: they belong to the task type ([Task types](#task-types-configuration)).
+
+```mermaid
+flowchart LR
+    C["Runner:Execution<br/>(configuration)"] -->|"bound and checked at startup"| O["RunnerExecutionOptions<br/>(Api)"]
+    O -->|"MaxOutputBytes"| X["TaskExecutor<br/>(Application)"]
+    O -->|"MaxRetries, RetryDelay,<br/>AttemptTimeout"| H["HttpTaskClient pipeline<br/>(Infrastructure)"]
+    H -->|"total timeout, retries,<br/>attempt timeout"| P["Provider task API"]
+```
+
 ## Data
 - PostgreSQL, database `runner` (one database per service), connection string name `runner`.
 - Tables: `jobs` (name, description, status, soft-delete time) and `job_tasks` (job, `Position`, task type, `Parameters` and `Output` as `jsonb`, timeout, status, `Run`, `ExecutionId`, error code and message). Statuses are stored as text. Both tables have `CreatedAt` / `UpdatedAt` (UTC `timestamptz`, filled from `TimeProvider`) and the `xmin` concurrency token. `(JobId, Position)` is unique.
@@ -339,9 +362,9 @@ flowchart LR
 ```
 LeiMa.Runner.slnx
 src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
-src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), depends on Domain
-src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), HTTP clients, queue, background service; depends on Application
-src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions) and composition root; depends on Application and Infrastructure
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), the task execution (TaskExecution/: TaskExecutor, TaskExecutionOptions and the ports ITaskClient and ITokenProvider), depends on Domain
+src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), Http/ (HttpTaskClient, its retry pipeline and response parsing), Tokens/ (NoTokenProvider), queue, background service; depends on Application
+src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions, RunnerExecutionOptions) and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
 tests/LeiMa.Runner.UnitTests         domain rules, no database
 tests/LeiMa.Runner.IntegrationTests  repository, migrations and the HTTP endpoints against a real PostgreSQL container (needs Docker)
@@ -369,7 +392,7 @@ Restoring needs `LEIMA_NUGET_OWNER` and `LEIMA_NUGET_TOKEN` (see [LeiMa.Common](
 - Every code element, public or not, needs an XML documentation comment (`GenerateDocumentationFile` plus StyleCop rule SA1600 only, in `src`); the build fails without it.
 - References point inward only. Domain and Application must not use an ORM, ASP.NET Core or a cloud SDK; the architecture tests enforce this. Persistence and cloud access go behind ports in Application (ADR 0003).
 - Keep it light: no mediator library, no generic repositories, no separate persistence model (ADR 0003). The Api binds straight to the Application command records and returns `JobDetails`, so there are no copy records in the Api.
-- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock. `RunnerApiHost.CreateAsync` configures placeholder task types for the ones the tests use (`a`, `b`, `c`, `t`, `x`, `y` and `provider.*`); `CreateWithoutTaskTypesAsync` starts the Api with none.
+- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock. `RunnerApiHost.CreateAsync` configures placeholder task types for the ones the tests use (`a`, `b`, `c`, `t`, `x`, `y` and `provider.*`); `CreateWithoutTaskTypesAsync` starts the Api with none. `CreateWithProviderAsync` starts it with the task client talking to `FakeProvider`, a small provider that follows the task API contract, and `ExecuteTaskAsync` runs the `TaskExecutor` on one task while it advances the fake clock, so polling waits and retries take no real time (`TaskExecutionTests`); a task execution test that does not advance the clock never finishes.
 - Never log or echo request data (names, descriptions, parameters); log ids, counts and error codes (see `CreateJob`).
-- A task start must be idempotent: the key sent to providers is `<taskId>:<run>` (ADR 0004).
+- A task start must be idempotent: the key sent to providers is `<taskId>:<run>` (ADR 0004; the [task API contract](#task-api-contract-for-providers) has the headers).
 - Stop never interrupts a running task; cancel only applies to jobs that are not running (ADR 0004).
