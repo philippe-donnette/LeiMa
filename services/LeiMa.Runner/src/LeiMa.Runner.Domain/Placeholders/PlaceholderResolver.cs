@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -14,6 +15,38 @@ public static class PlaceholderResolver
 {
     /// <summary>How a value that is not a string is written into text: compact, without escaping characters a provider can read as they are.</summary>
     private static readonly JsonSerializerOptions EmbeddedJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>Resolves the placeholders in every string of the parameters of a task, at any depth of objects and lists.</summary>
+    /// <param name="parameters">The parameters as stored.</param>
+    /// <param name="outputOf">Gives the output of the task at a position, or <see langword="null"/> when that task has no output.</param>
+    /// <returns>
+    /// A copy of the parameters with the placeholders replaced; property names and values that are not strings are unchanged.
+    /// The first placeholder that cannot be resolved is the failure, as is a result nested deeper than JSON allows here (64 levels).
+    /// </returns>
+    public static Result<JsonElement> Resolve(JsonElement parameters, Func<int, JsonElement?> outputOf)
+    {
+        ArgumentNullException.ThrowIfNull(outputOf);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            if (Write(writer, parameters, outputOf) is { } error)
+            {
+                return error;
+            }
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(buffer.WrittenMemory);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            // Outputs put into the parameters can add up to more levels than a request may have.
+            return Failed("The resolved parameters are nested too deeply.");
+        }
+    }
 
     /// <summary>Resolves the placeholders of one parameter string.</summary>
     /// <param name="text">The parameter string.</param>
@@ -97,6 +130,55 @@ public static class PlaceholderResolver
         }
 
         return current;
+    }
+
+    /// <summary>Writes a value of the parameters, with the placeholders of its strings replaced.</summary>
+    /// <param name="writer">Where the value is written.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="outputOf">Gives the output of the task at a position, or <see langword="null"/> when that task has no output.</param>
+    /// <returns>The first error found, or <see langword="null"/> if the value was written.</returns>
+    private static Error? Write(Utf8JsonWriter writer, JsonElement value, Func<int, JsonElement?> outputOf)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.String:
+                var resolved = ResolveText(value.GetString()!, outputOf);
+                if (resolved.IsFailure)
+                {
+                    return resolved.Error;
+                }
+
+                resolved.Value.WriteTo(writer);
+                return null;
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in value.EnumerateObject())
+                {
+                    writer.WritePropertyName(property.Name);
+                    if (Write(writer, property.Value, outputOf) is { } error)
+                    {
+                        return error;
+                    }
+                }
+
+                writer.WriteEndObject();
+                return null;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in value.EnumerateArray())
+                {
+                    if (Write(writer, item, outputOf) is { } error)
+                    {
+                        return error;
+                    }
+                }
+
+                writer.WriteEndArray();
+                return null;
+            default:
+                value.WriteTo(writer);
+                return null;
+        }
     }
 
     /// <summary>Reads the value one reference points at.</summary>

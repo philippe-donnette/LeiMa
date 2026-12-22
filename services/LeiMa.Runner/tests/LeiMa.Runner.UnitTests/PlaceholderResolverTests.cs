@@ -66,6 +66,54 @@ public class PlaceholderResolverTests
         Assert.DoesNotContain("secret", result.Error.Message, StringComparison.Ordinal);
     }
 
+    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
+
+    [Fact]
+    public void Resolve_PlaceholdersAtAnyDepth_AreReplacedAndEverythingElseStays()
+    {
+        var parameters = Json(
+            """{"count":"{{tasks.1.output.total}}","{{key}}":1,"nested":{"ids":["{{tasks.1.output.items[0].id}}","x-{{tasks.1.output.total}}",true,null,1.50]}}""");
+
+        var result = PlaceholderResolver.Resolve(parameters, OutputOf);
+
+        Assert.Equal("""{"count":2,"{{key}}":1,"nested":{"ids":["c-101","x-2",true,null,1.50]}}""", result.Value.GetRawText());
+    }
+
+    [Theory]
+    [InlineData("\"{{tasks.1.output.total}}\"", "2")]
+    [InlineData("42", "42")]
+    [InlineData("{}", "{}")]
+    public void Resolve_ParametersThatAreNotAnObject_AreResolvedToo(string parameters, string expected)
+    {
+        var result = PlaceholderResolver.Resolve(Json(parameters), OutputOf);
+
+        Assert.Equal(expected, result.Value.GetRawText());
+    }
+
+    [Fact]
+    public void Resolve_PlaceholderThatCannotBeResolved_GivesTheFirstFailure()
+    {
+        var parameters = Json("""{"a":["{{tasks.2.output.id}}"],"b":"{{tasks.1.output.missing}}"}""");
+
+        var result = PlaceholderResolver.Resolve(parameters, OutputOf);
+
+        Assert.Equal(TaskFailureCodes.ParameterResolutionFailed, result.Error.Code);
+        Assert.Contains("task 2", result.Error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resolve_OutputThatMakesTheParametersTooDeep_Fails()
+    {
+        var output = Json($$"""{"deep":{{new string('[', 62)}}{{new string(']', 62)}}}""");
+        var parameters = Json("""{"a":{"b":"{{tasks.1.output.deep}}"}}""");
+        var deeper = Json("""{"a":{"b":{"c":"{{tasks.1.output.deep}}"}}}""");
+
+        Assert.True(PlaceholderResolver.Resolve(parameters, _ => output).IsSuccess);
+        var result = PlaceholderResolver.Resolve(deeper, _ => output);
+
+        Assert.Equal(TaskFailureCodes.ParameterResolutionFailed, result.Error.Code);
+    }
+
     [Theory]
     [InlineData("total", "2")]
     [InlineData("none", "null")]
