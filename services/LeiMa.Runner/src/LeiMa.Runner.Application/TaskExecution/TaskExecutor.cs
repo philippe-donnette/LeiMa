@@ -1,8 +1,10 @@
+using System.Text.Json;
 using LeiMa.Common;
 using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Application.Repository;
 using LeiMa.Runner.Application.TaskTypes;
 using LeiMa.Runner.Domain;
+using LeiMa.Runner.Domain.Placeholders;
 using Microsoft.Extensions.Logging;
 
 namespace LeiMa.Runner.Application.TaskExecution;
@@ -129,6 +131,7 @@ public sealed partial class TaskExecutor
     /// <summary>
     /// Carries a <c>Running</c> task on to its end: a task that has an execution id is already on its provider and is only polled;
     /// a task without one is sent to the provider with the same idempotency key, so a start that was lost in a restart does not run twice.
+    /// The placeholders in its parameters are resolved for that call; a task whose placeholders cannot be resolved is failed without calling the provider.
     /// </summary>
     /// <param name="job">The job of the task.</param>
     /// <param name="task">The running task.</param>
@@ -147,7 +150,13 @@ public sealed partial class TaskExecutor
             return await PollAsync(job, task, definition.Value, cancellationToken);
         }
 
-        var request = new StartTaskRequest(definition.Value.ActionUrl, task.Parameters, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task));
+        var parameters = ResolveParameters(job, task);
+        if (parameters.IsFailure)
+        {
+            return await FailAsync(job, task, parameters.Error.Code, $"Task {task.Position}: {parameters.Error.Message}", cancellationToken);
+        }
+
+        var request = new StartTaskRequest(definition.Value.ActionUrl, parameters.Value, IdempotencyKey.For(task), TaskCorrelationId.For(job.Id, task));
         var call = await _client.StartAsync(request, cancellationToken);
         if (!call.IsSuccess)
         {
@@ -164,6 +173,18 @@ public sealed partial class TaskExecutor
         var saved = await _jobs.SaveChangesAsync(cancellationToken);
         return saved.IsFailure ? saved : await PollAsync(job, task, definition.Value, cancellationToken);
     }
+
+    /// <summary>
+    /// Replaces the placeholders in the parameters of a task with values from the outputs of the earlier tasks of its job that succeeded.
+    /// The stored parameters keep the placeholders.
+    /// </summary>
+    /// <param name="job">The job of the task.</param>
+    /// <param name="task">The task whose parameters are resolved.</param>
+    /// <returns>The parameters to send, or the failure of the first placeholder that cannot be resolved.</returns>
+    private static Result<JsonElement> ResolveParameters(Job job, JobTask task) =>
+        PlaceholderResolver.Resolve(
+            task.Parameters,
+            position => job.Tasks.FirstOrDefault(other => other.Position == position && position < task.Position && other.Status == JobTaskStatus.Succeeded)?.Output);
 
     /// <summary>
     /// Follows a started task until the provider says it is finished: waits the polling interval of the task type, asks for the status, and stores the output or the error.

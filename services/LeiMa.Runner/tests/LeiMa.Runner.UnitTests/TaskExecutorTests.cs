@@ -120,6 +120,77 @@ public class TaskExecutorTests
         Assert.Equal(["type.2"], _taskProvider.Lookups);
     }
 
+    /// <summary>A job whose second task has the given parameters; the first task has succeeded with an id in its output, unless told otherwise.</summary>
+    private Job AddJobWithPlaceholders(string parameters, bool firstSucceeded = true)
+    {
+        var job = Job.Create("Sync", null, [
+            new TaskDefinition("type.1", JsonDocument.Parse("{}").RootElement, null),
+            new TaskDefinition("type.2", JsonDocument.Parse(parameters).RootElement, null),
+        ]).Value;
+        _repository.Add(job);
+        if (firstSucceeded)
+        {
+            Assert.True(job.Tasks[0].Start(_clock.GetUtcNow()).IsSuccess);
+            Assert.True(job.Tasks[0].Succeed(JsonDocument.Parse("""{"id":7}""").RootElement, 1000, _clock.GetUtcNow()).IsSuccess);
+        }
+
+        return job;
+    }
+
+    private const string Placeholders = """{"id":"{{tasks.1.output.id}}","note":"id {{tasks.1.output.id}}"}""";
+
+    [Fact]
+    public async Task Execute_ParametersWithPlaceholders_SendsTheValuesAndKeepsTheStoredParameters()
+    {
+        var job = AddJobWithPlaceholders(Placeholders);
+
+        await RunAsync(job.Id, 2);
+
+        Assert.Equal("""{"id":7,"note":"id 7"}""", Assert.Single(_client.StartRequests).Parameters.GetRawText());
+        Assert.Equal(Placeholders, job.Tasks[1].Parameters.GetRawText());
+    }
+
+    [Theory]
+    [InlineData("""{"id":"{{tasks.1.output.missing}}"}""", true)]
+    [InlineData("""{"id":"{{tasks.1.output.id}}"}""", false)]
+    public async Task Execute_PlaceholderThatCannotBeResolved_FailsTheTaskWithoutCallingTheProvider(string parameters, bool firstSucceeded)
+    {
+        var job = AddJobWithPlaceholders(parameters, firstSucceeded);
+
+        var result = await RunAsync(job.Id, 2);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(JobTaskStatus.Failed, job.Tasks[1].Status);
+        Assert.Equal(TaskFailureCodes.ParameterResolutionFailed, job.Tasks[1].ErrorCode);
+        Assert.StartsWith("Task 2: ", job.Tasks[1].ErrorMessage, StringComparison.Ordinal);
+        Assert.Empty(_client.StartRequests);
+    }
+
+    [Fact]
+    public async Task Execute_RunningTaskWithoutExecutionId_ResolvesAgain()
+    {
+        var job = AddJobWithPlaceholders(Placeholders);
+        Assert.True(job.Tasks[1].Start(_clock.GetUtcNow()).IsSuccess);
+
+        await RunAsync(job.Id, 2);
+
+        Assert.Equal("""{"id":7,"note":"id 7"}""", Assert.Single(_client.StartRequests).Parameters.GetRawText());
+    }
+
+    [Fact]
+    public async Task Execute_RunningTaskWithExecutionId_ResolvesNothing()
+    {
+        // Task 1 has not succeeded, which cannot happen for a started task: it makes any attempt to resolve fail the test.
+        var job = AddJobWithPlaceholders(Placeholders, firstSucceeded: false);
+        Assert.True(job.Tasks[1].Start(_clock.GetUtcNow()).IsSuccess);
+        Assert.True(job.Tasks[1].SetExecutionId("e-1").IsSuccess);
+
+        await RunAsync(job.Id, 2);
+
+        Assert.Equal(JobTaskStatus.Succeeded, job.Tasks[1].Status);
+        Assert.Empty(_client.StartRequests);
+    }
+
     [Fact]
     public async Task Execute_PendingTask_IsSavedAsRunningBeforeTheProviderIsCalledThenWithTheExecutionIdThenWhenFinished()
     {
