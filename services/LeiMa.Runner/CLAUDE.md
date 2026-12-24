@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence, job creation, reading, deleting, task types and executing one task (Stories #36, #41, #42, #43, #45, #46 and #48). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}`, the configured task types (`ITaskProvider`), the task API contract, the HTTP task client with its retries and the `TaskExecutor` (run by the integration tests only) exist; the other job features (update, the job runner that claims and runs jobs, control, authorization) are in the backlog (stories #44, #47 and #49 to #54).
+**State:** skeleton, persistence, job creation, reading, deleting, task types and executing one task with its placeholders (Stories #36, #41, #42, #43, #45, #46, #48 and #49). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}`, the configured task types (`ITaskProvider`), the task API contract, the HTTP task client with its retries, the placeholder resolution (`PlaceholderResolver`) and the `TaskExecutor` (run by the integration tests only) exist; the other job features (update, the job runner that claims and runs jobs, control, authorization) are in the backlog (stories #44, #47 and #50 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -180,7 +180,28 @@ stateDiagram-v2
 ```
 
 ### Placeholders
-A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs (#49) with the same `PlaceholderParser`.
+A string in `parameters` (also nested in objects and lists) can use `{{tasks.<n>.output.<path>}}` (ADR 0004): `<n>` is the 1-based position of an **earlier** task and `<path>` is names joined by dots, each optionally followed by `[index]` (0-based), for example `items[0].id`. Names use letters, digits, `_` and `-`; spaces inside the braces are not allowed. A literal `{{` is written `\{{`. Property names are not checked. Creation validates the syntax and the reference; the values are resolved when the task runs, with the same `PlaceholderParser`.
+
+**At run time** `PlaceholderResolver` (Domain) resolves them just before the action call, from the outputs of the earlier tasks of the job that `Succeeded`. The stored parameters keep the placeholders; the resolved values are sent and not stored.
+- A string that is exactly one placeholder becomes the referenced JSON value with its type: a number stays a number, an object stays an object.
+- Inside a longer string the value is inserted as text: a string as it is, any other value as compact JSON (`2`, `true`, `null`, `{"a":1}`).
+- A task that did not succeed, a property or list element that the output does not have (names are case-sensitive), or a result nested deeper than 64 levels fails the task with `ParameterResolutionFailed`. The provider is not called and it is not retried. The message never holds a path or an output value.
+- A resumed task without an `executionId` resolves again from the same stored outputs; one with an `executionId` resolves nothing.
+
+For example, when task 1 ended with the output `{ "total": 2, "items": [ { "id": "c-101" } ] }`:
+
+| Parameters of task 2 | Sent to the provider |
+|---|---|
+| `{ "count": "{{tasks.1.output.total}}" }` | `{ "count": 2 }` |
+| `{ "note": "customer {{tasks.1.output.items[0].id}}" }` | `{ "note": "customer c-101" }` |
+
+```mermaid
+flowchart LR
+    S["Stored parameters<br/>with placeholders"] --> R["PlaceholderResolver"]
+    O["Outputs of earlier<br/>succeeded tasks"] --> R
+    R -->|"resolved"| C["Action call"]
+    R -->|"cannot resolve"| F["Failed:<br/>ParameterResolutionFailed"]
+```
 
 ### Task types (configuration)
 A task type says which provider API runs a task. The types are a list in `Runner:TaskTypes`, read once at startup (changing them needs a restart; live reload comes with #53). A list of objects, so that it also works with environment variables (`Runner__TaskTypes__0__Type`).
@@ -273,7 +294,7 @@ sequenceDiagram
 ```
 
 ### Task execution
-`TaskExecutor` (Application, `TaskExecution/` folder) runs **one task**: `ExecuteAsync(jobId, position, cancellationToken)`. Nothing calls it in production yet: the claim loop and the job runner that run tasks in order are stories #49 to #52, so today only the integration tests (`TaskExecutionTests`, against a fake provider) run it.
+`TaskExecutor` (Application, `TaskExecution/` folder) runs **one task**: `ExecuteAsync(jobId, position, cancellationToken)`. Nothing calls it in production yet: the claim loop and the job runner that run tasks in order are stories #50 to #52, so today only the integration tests (`TaskExecutionTests`, against a fake provider) run it.
 
 - **Pending task:** it is marked `Running` and saved first, so `StartedAt` is the time the Runner began. Then the action call is made, the `executionId` is saved, and the status is polled.
 - **Running task** (the Runner stopped while it ran): `StartedAt` is kept, so the timeout still counts from the first start. A task **with** an `executionId` is only polled, the action is not called again. A task **without** one repeats the action call with the same `Idempotency-Key`, so a provider that did get the first call returns the same execution.
@@ -285,6 +306,7 @@ sequenceDiagram
 |---|---|
 | the provider's `code` (`Unknown` if it sent none) | the status call says `Failed` |
 | `task.type_unknown` | the task type is no longer configured |
+| `ParameterResolutionFailed` | a placeholder in the parameters cannot be resolved (see [Placeholders](#placeholders)); the provider is not called |
 | `provider.unavailable`, `provider.rejected`, `provider.invalid_response` | the action call fails, or a status call fails permanently (see the [contract](#task-api-contract-for-providers)) |
 | `ExecutionNotFound` | the **status** call answers `404`: the provider does not know the execution (a `404` on the start call is `provider.rejected`) |
 | `TimedOut` | the deadline passed and the provider has not finished (or did not answer) |
@@ -293,7 +315,7 @@ sequenceDiagram
 **Timeout:** the task's own `timeoutSeconds`, else the task type's default. It runs from the saved `StartedAt` and covers the action call and the polling. It is checked after each poll that says `Running` or fails transiently, so it is noticed one polling interval late at most, and a provider that finishes at the deadline still counts. It is never retried.
 The time is wall-clock time, also while the Runner is down: after a long stop the resumed task asks the provider first. A task the provider finished meanwhile counts as finished, but one that still says `Running` fails with `TimedOut` at once, even if the provider is fine. Pausing the clock during downtime would need more state and is not done.
 
-**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now (ADR 0004: a worker that lost its job writes nothing further), and a second save of our stale copy would hit the same conflict. The executor does not retry: the task stays as last saved (`Running`, with its `executionId` if one was saved) and the caller, the job runner of #49 to #52, decides, so the task is resumed when its job is claimed again. A technical save failure (the database is down) is an exception, not a returned error: EF's retry strategy tries first, and if it still throws the task is likewise left `Running` and resumed later. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
+**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now (ADR 0004: a worker that lost its job writes nothing further), and a second save of our stale copy would hit the same conflict. The executor does not retry: the task stays as last saved (`Running`, with its `executionId` if one was saved) and the caller, the job runner of #50 to #52, decides, so the task is resumed when its job is claimed again. A technical save failure (the database is down) is an exception, not a returned error: EF's retry strategy tries first, and if it still throws the task is likewise left `Running` and resumed later. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
 
 ```mermaid
 flowchart LR
@@ -361,7 +383,7 @@ flowchart LR
 ## Project layout
 ```
 LeiMa.Runner.slnx
-src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
+src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and resolver and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
 src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), the task execution (TaskExecution/: TaskExecutor, TaskExecutionOptions and the ports ITaskClient and ITokenProvider), depends on Domain
 src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), Http/ (HttpTaskClient, its retry pipeline and response parsing), Tokens/ (NoTokenProvider), queue, background service; depends on Application
 src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions, RunnerExecutionOptions) and composition root; depends on Application and Infrastructure
