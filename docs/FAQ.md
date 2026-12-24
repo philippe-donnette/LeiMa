@@ -206,6 +206,16 @@ Someone changed the job between the moment the Api loaded it and the moment it s
 
 **Fix:** correct the entry; see the table in the Runner `CLAUDE.md` (Task types). In a list set through environment variables the position is the number in the name (`Runner__TaskTypes__1__...` is `Runner:TaskTypes:1`).
 
+### A task fails with `ParameterResolutionFailed`
+**Cause:** a `{{tasks.<n>.output.<path>}}` placeholder in the task's parameters could not be resolved when the task was about to start (the provider was not called). The message says which kind of problem it is:
+- `task <n>, which has no output`: that task has not succeeded (it is pending, running or failed).
+- `no property` or `no list element`: the path does not exist in that output. Names are case-sensitive (`Id` is not `id`). List indexes start at 0 (`items[0]` is the first element), while task numbers start at 1 (`tasks.1` is the first task).
+- `nested too deeply`: the outputs put into the parameters make them deeper than 64 levels.
+
+The message never quotes the path or the output, because both can hold sensitive data.
+
+**Fix:** compare the placeholder in the task's parameters (`GET /jobs/{id}` shows them unresolved) with what the earlier task really returned (the `job_tasks` table; the Api does not return outputs), then create the job again with the right path. See [Placeholders](../services/LeiMa.Runner/CLAUDE.md#placeholders).
+
 ### A task fails with `provider.invalid_response`
 **Cause:** the provider answered `200` or `202`, but the body does not follow the [task API contract](../services/LeiMa.Runner/CLAUDE.md#task-api-contract-for-providers): it is not a JSON object, the start answer has no `executionId` of 1 to 200 characters, or the status answer has no `status` that is exactly `Running`, `Succeeded` or `Failed` (compared exactly, so `succeeded` is refused). The failure is permanent and is not retried, because asking again would give the same answer. The message never repeats the body (it comes from outside and can hold sensitive data).
 
