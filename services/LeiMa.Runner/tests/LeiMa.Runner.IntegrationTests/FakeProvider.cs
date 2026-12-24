@@ -4,12 +4,13 @@ using System.Text.Json.Nodes;
 
 namespace LeiMa.Runner.IntegrationTests;
 
-/// <summary>A request the <see cref="FakeProvider"/> received: its method and address, and the idempotency key and correlation id headers, if sent.</summary>
+/// <summary>A request the <see cref="FakeProvider"/> received: its method and address, the idempotency key and correlation id headers, and the body, if sent.</summary>
 /// <param name="Method">The HTTP method.</param>
 /// <param name="Uri">The address.</param>
 /// <param name="IdempotencyKey">The <c>Idempotency-Key</c> header.</param>
 /// <param name="CorrelationId">The <c>X-Correlation-Id</c> header.</param>
-internal sealed record ProviderRequest(HttpMethod Method, Uri Uri, string? IdempotencyKey, string? CorrelationId);
+/// <param name="Body">The body, which only a start call has.</param>
+internal sealed record ProviderRequest(HttpMethod Method, Uri Uri, string? IdempotencyKey, string? CorrelationId, string? Body);
 
 /// <summary>
 /// A provider that follows the contract: the action endpoint starts an execution (the same one for the same <c>Idempotency-Key</c>) and answers
@@ -54,7 +55,8 @@ internal sealed class FakeProvider : HttpMessageHandler
             request.Method,
             request.RequestUri!,
             request.Headers.TryGetValues("Idempotency-Key", out var key) ? key.Single() : null,
-            request.Headers.TryGetValues("X-Correlation-Id", out var correlationId) ? correlationId.Single() : null));
+            request.Headers.TryGetValues("X-Correlation-Id", out var correlationId) ? correlationId.Single() : null,
+            request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken)));
 
         if (UnavailableFor > 0)
         {
@@ -118,6 +120,6 @@ internal sealed class FakeProvider : HttpMessageHandler
             HttpStatusCode.OK,
             execution.Outcome == "fail"
                 ? """{"status":"Failed","error":{"code":"quota","message":"Out of quota"}}"""
-                : """{"status":"Succeeded","output":{"result":"done"}}""");
+                : """{"status":"Succeeded","output":{"result":"done","count":2}}""");
     }
 }

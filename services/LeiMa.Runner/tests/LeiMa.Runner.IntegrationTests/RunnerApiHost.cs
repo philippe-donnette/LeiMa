@@ -159,6 +159,27 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// Creates a job with two <c>provider.sync</c> tasks: the first succeeds, and the second has the given parameters, which can use the output of the first.
+    /// </summary>
+    /// <param name="secondParameters">The parameters of the second task, with an <c>outcome</c> for the <see cref="FakeProvider"/>.</param>
+    /// <returns>The id of the new job.</returns>
+    public async Task<Guid> CreateTwoTaskJobAsync(object secondParameters)
+    {
+        var job = new
+        {
+            name = "Placeholders",
+            tasks = new[]
+            {
+                new { taskType = "provider.sync", parameters = (object)new { outcome = "succeed" } },
+                new { taskType = "provider.sync", parameters = secondParameters },
+            },
+        };
+        using var response = await Client.PostAsJsonAsync("/jobs", job);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    /// <summary>
     /// Runs the task executor on one task, like a worker would, and lets the fake clock run one second at a time until it is done, so that the polling
     /// waits and the retries take no real time.
     /// </summary>
