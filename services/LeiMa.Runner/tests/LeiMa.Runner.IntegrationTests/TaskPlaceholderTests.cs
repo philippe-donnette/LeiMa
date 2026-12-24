@@ -40,7 +40,9 @@ public class TaskPlaceholderTests(PostgreSqlFixture postgres) : IClassFixture<Po
         await api.ExecuteTaskAsync(jobId, 2);
 
         AssertResolved(SecondStart(jobId));
-        var second = (await api.LoadJobAsync(jobId))!.Tasks[1];
+        Assert.Equal(2, _provider.Requests.Count(request => request.Method == HttpMethod.Post));
+        Assert.Equal(2, _provider.ExecutionCount);
+        var second =(await api.LoadJobAsync(jobId))!.Tasks[1];
         Assert.Equal(JobTaskStatus.Succeeded, second.Status);
         Assert.Equal("{{tasks.1.output.count}}", second.Parameters.GetProperty("count").GetString());
         Assert.Equal("run {{tasks.1.output.result}}", second.Parameters.GetProperty("note").GetString());
@@ -73,6 +75,8 @@ public class TaskPlaceholderTests(PostgreSqlFixture postgres) : IClassFixture<Po
         await api.ExecuteTaskAsync(jobId, 2);
 
         AssertResolved(SecondStart(jobId));
+        Assert.Equal(2, _provider.Requests.Count(request => request.Method == HttpMethod.Post));
+        Assert.Equal(2, _provider.ExecutionCount);
         Assert.Equal(JobTaskStatus.Succeeded, (await api.LoadJobAsync(jobId))!.Tasks[1].Status);
     }
 }
