@@ -209,7 +209,7 @@ Someone changed the job between the moment the Api loaded it and the moment it s
 ### A task fails with `ParameterResolutionFailed`
 **Cause:** a `{{tasks.<n>.output.<path>}}` placeholder in the task's parameters could not be resolved when the task was about to start (the provider was not called). The message says which kind of problem it is:
 - `task <n>, which has no output`: that task has not succeeded (it is pending, running or failed).
-- `no property` or `no list element`: the path does not exist in that output. Names are case-sensitive (`Id` is not `id`) and indexes start at 0.
+- `no property` or `no list element`: the path does not exist in that output. Names are case-sensitive (`Id` is not `id`). List indexes start at 0 (`items[0]` is the first element), while task numbers start at 1 (`tasks.1` is the first task).
 - `nested too deeply`: the outputs put into the parameters make them deeper than 64 levels.
 
 The message never quotes the path or the output, because both can hold sensitive data.
