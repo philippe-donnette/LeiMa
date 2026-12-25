@@ -4,7 +4,6 @@ using LeiMa.Common;
 using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Domain;
 using Microsoft.Extensions.Logging.Testing;
-using Microsoft.Extensions.Time.Testing;
 
 namespace LeiMa.Runner.UnitTests;
 
@@ -15,7 +14,7 @@ public class TaskExecutorTests
 
     private readonly FakeTaskClient _client = new();
 
-    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
+    private readonly SteppedClock _clock = new(new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
 
     private readonly FakeLogger<TaskExecutor> _logger = new();
 
@@ -42,13 +41,8 @@ public class TaskExecutorTests
     private async Task<Result> RunAsync(Guid jobId, int position, CancellationToken cancellationToken = default)
     {
         var running = Executor.ExecuteAsync(jobId, position, cancellationToken);
-        for (var step = 0; step < 100 && !running.IsCompleted; step++)
-        {
-            _clock.Advance(PollingInterval);
-            await Task.Yield();
-        }
-
-        return await running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _clock.AdvanceUntilCompletedAsync(running, PollingInterval);
+        return await running;
     }
 
     private static TaskCallResult<TaskStatusReport> Report(TaskStatusReport report) => TaskCallResult<TaskStatusReport>.Success(report);
