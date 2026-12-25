@@ -22,6 +22,9 @@ public sealed class Job
     /// <summary>The error code for deleting a job that is queued or running.</summary>
     public const string NotDeletableCode = "job.not_deletable";
 
+    /// <summary>The error code for a move the status of the job or of its tasks does not allow.</summary>
+    public const string InvalidStateCode = "job.invalid_state";
+
     /// <summary>The parameters of a task that was given none: an empty JSON object.</summary>
     private static readonly JsonElement NoParameters = ParseNoParameters();
 
@@ -56,13 +59,13 @@ public sealed class Job
 
     /// <summary>
     /// Gets the time the current run of the job started, in UTC, or <c>null</c> if it has not started.
-    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// <see cref="Start"/> sets it; a restart clears it (not built yet).
     /// </summary>
     public DateTimeOffset? StartedAt { get; private set; }
 
     /// <summary>
     /// Gets the time the current run of the job reached <c>Succeeded</c>, <c>Failed</c> or <c>Cancelled</c>, in UTC, or <c>null</c> otherwise.
-    /// Nothing sets it yet: the execution stories do, and a restart clears it.
+    /// <see cref="Succeed"/> and <see cref="Fail"/> set it; a restart clears it (not built yet).
     /// </summary>
     public DateTimeOffset? FinishedAt { get; private set; }
 
@@ -129,6 +132,65 @@ public sealed class Job
         return job;
     }
 
+    /// <summary>Starts the job: a worker takes it from the queue and runs its tasks.</summary>
+    /// <param name="now">The time the job starts.</param>
+    /// <returns>Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the job is not queued (the job is unchanged).</returns>
+    public Result Start(DateTimeOffset now)
+    {
+        if (Status != JobStatus.Queued)
+        {
+            return InvalidState("started", "only a queued job can be started");
+        }
+
+        Status = JobStatus.Running;
+        StartedAt = now;
+        return Result.Success();
+    }
+
+    /// <summary>Finishes the job after all of its tasks succeeded.</summary>
+    /// <param name="now">The time the job finished.</param>
+    /// <returns>
+    /// Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the job is not running or a task has not succeeded (the job is unchanged).
+    /// </returns>
+    public Result Succeed(DateTimeOffset now)
+    {
+        if (Status != JobStatus.Running)
+        {
+            return InvalidState("succeeded", "only a running job can succeed");
+        }
+
+        if (_tasks.Any(task => task.Status != JobTaskStatus.Succeeded))
+        {
+            return InvalidState("succeeded", "not every task has succeeded");
+        }
+
+        Status = JobStatus.Succeeded;
+        FinishedAt = now;
+        return Result.Success();
+    }
+
+    /// <summary>Fails the job after one of its tasks failed; the tasks that did not run stay pending.</summary>
+    /// <param name="now">The time the job failed.</param>
+    /// <returns>
+    /// Success, or a conflict error with the code <see cref="InvalidStateCode"/> if the job is not running or no task has failed (the job is unchanged).
+    /// </returns>
+    public Result Fail(DateTimeOffset now)
+    {
+        if (Status != JobStatus.Running)
+        {
+            return InvalidState("failed", "only a running job can fail");
+        }
+
+        if (!_tasks.Any(task => task.Status == JobTaskStatus.Failed))
+        {
+            return InvalidState("failed", "no task has failed");
+        }
+
+        Status = JobStatus.Failed;
+        FinishedAt = now;
+        return Result.Success();
+    }
+
     /// <summary>
     /// Soft deletes the job: it stays in the database, marked with the deletion time, and is hidden from normal queries.
     /// A <c>Queued</c> or <c>Running</c> job cannot be deleted (ADR 0004); it has to be stopped or cancelled first.
@@ -153,6 +215,13 @@ public sealed class Job
         DeletedAt = now;
         return Result.Success();
     }
+
+    /// <summary>Builds the error for a move the job does not allow.</summary>
+    /// <param name="action">What was attempted, as in "The job cannot be <paramref name="action"/>".</param>
+    /// <param name="rule">The rule that was broken, without a final period.</param>
+    /// <returns>The conflict error.</returns>
+    private Error InvalidState(string action, string rule) =>
+        Error.Conflict(InvalidStateCode, $"The job is {Status} and cannot be {action}: {rule}.");
 
     /// <summary>Validates a task definition and builds the pending task at <paramref name="position"/>.</summary>
     /// <param name="position">The 1-based position of the task.</param>
