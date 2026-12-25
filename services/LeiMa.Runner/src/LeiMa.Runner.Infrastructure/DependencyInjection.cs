@@ -1,4 +1,5 @@
 using LeiMa.Common.EntityFrameworkCore;
+using LeiMa.Runner.Application.Queue;
 using LeiMa.Runner.Application.Repository;
 using LeiMa.Runner.Application.ReadStore;
 using LeiMa.Runner.Infrastructure.Persistence;
@@ -34,6 +35,7 @@ public static class DependencyInjection
         });
         services.AddScoped<IJobRepository, JobRepository>();
         services.AddScoped<IJobReadStore, JobReadStore>();
+        services.AddScoped<IJobQueue, JobQueue>();
 
         return services;
     }
