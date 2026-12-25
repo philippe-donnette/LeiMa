@@ -1,5 +1,6 @@
 using LeiMa.Common.AspNetCore;
 using LeiMa.Runner.Api;
+using LeiMa.Runner.Application.JobExecution;
 using LeiMa.Runner.Application.Jobs;
 using LeiMa.Runner.Application.TaskExecution;
 using LeiMa.Runner.Application.TaskTypes;
@@ -33,6 +34,7 @@ builder.Services.AddScoped<DeleteJob>();
 builder.Services.AddSingleton<ITokenProvider, NoTokenProvider>();
 builder.Services.AddTaskClient();
 builder.Services.AddScoped<TaskExecutor>();
+builder.Services.AddScoped<JobRunner>();
 
 var app = builder.Build();
 
