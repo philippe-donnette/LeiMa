@@ -10,7 +10,7 @@ public class JobDeletionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 5, 9, 30, 0, TimeSpan.Zero);
 
-    /// <summary>Builds a job and puts it in the given status; nothing in the domain moves a job there yet, so the test sets it directly.</summary>
+    /// <summary>Builds a job and puts it in the given status; the domain cannot reach every status yet, so the test sets it directly.</summary>
     private static Job JobWith(JobStatus status)
     {
         var task = new TaskDefinition("provider.sync", JsonDocument.Parse("{}").RootElement);
