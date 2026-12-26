@@ -38,6 +38,7 @@ builder.Services.AddSingleton<ITokenProvider, NoTokenProvider>();
 builder.Services.AddTaskClient();
 builder.Services.AddScoped<TaskExecutor>();
 builder.Services.AddScoped<JobRunner>();
+builder.Services.AddJobQueueService();
 
 var app = builder.Build();
 
