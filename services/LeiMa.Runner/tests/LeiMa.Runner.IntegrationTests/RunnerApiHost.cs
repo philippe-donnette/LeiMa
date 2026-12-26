@@ -202,6 +202,35 @@ internal sealed class RunnerApiHost : IAsyncDisposable
         return await execution;
     }
 
+    /// <summary>
+    /// Waits for the background service to bring a job to a status, and lets the fake clock run one second at a time meanwhile, so that the queue
+    /// and polling waits take no real time. Needs a host started with <c>Runner:RunJobs</c> turned on.
+    /// </summary>
+    /// <param name="jobId">The id of the job.</param>
+    /// <param name="status">The status to wait for.</param>
+    /// <returns>The job in that status.</returns>
+    /// <exception cref="TimeoutException">The job did not get there in half a minute of real time.</exception>
+    public async Task<Job> WaitForJobAsync(Guid jobId, JobStatus status)
+    {
+        var giveUp = Task.Delay(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            var job = await LoadJobAsync(jobId) ?? throw new InvalidOperationException("The job was not found.");
+            if (job.Status == status)
+            {
+                return job;
+            }
+
+            if (giveUp.IsCompleted)
+            {
+                throw new TimeoutException($"The job is {job.Status}, not {status}.");
+            }
+
+            Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(10);
+        }
+    }
+
     /// <summary>Puts a pending task in the state a stopped Runner leaves it in: <c>Running</c>, with the execution id if the provider had given one.</summary>
     /// <param name="jobId">The id of the job.</param>
     /// <param name="position">The position of the task in the job.</param>
