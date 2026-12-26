@@ -7,6 +7,7 @@ using LeiMa.Runner.Application.TaskTypes;
 using LeiMa.Runner.Domain;
 using LeiMa.Runner.Infrastructure;
 using LeiMa.Runner.Infrastructure.Http;
+using LeiMa.Runner.Infrastructure.Queue;
 using LeiMa.Runner.Infrastructure.Tokens;
 using Microsoft.Extensions.Options;
 
@@ -20,6 +21,8 @@ builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<R
 builder.Services.AddValidatedOptions<RunnerExecutionOptions>(builder.Configuration, RunnerExecutionOptions.SectionName);
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerExecutionOptions>>().Value.ToExecutionOptions());
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerExecutionOptions>>().Value.ToClientOptions());
+builder.Services.AddValidatedOptions<RunnerJobOptions>(builder.Configuration, RunnerJobOptions.SectionName);
+builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<RunnerJobOptions>>().Value.ToQueueOptions());
 builder.Services.AddValidatedOptions<TaskTypesOptions>(builder.Configuration, TaskTypesOptions.SectionName);
 builder.Services.AddSingleton<IValidateOptions<TaskTypesOptions>, TaskTypesOptions.Validator>();
 builder.Services.AddSingleton(provider => provider.GetRequiredService<IOptions<TaskTypesOptions>>().Value
@@ -35,6 +38,7 @@ builder.Services.AddSingleton<ITokenProvider, NoTokenProvider>();
 builder.Services.AddTaskClient();
 builder.Services.AddScoped<TaskExecutor>();
 builder.Services.AddScoped<JobRunner>();
+builder.Services.AddJobQueueService();
 
 var app = builder.Build();
 

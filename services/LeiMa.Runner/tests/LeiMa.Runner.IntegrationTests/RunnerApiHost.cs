@@ -84,6 +84,9 @@ internal sealed class RunnerApiHost : IAsyncDisposable
     {
         var factory = new ProviderApiFactory(provider)
             .WithSetting($"ConnectionStrings:{DependencyInjection.ConnectionStringName}", await postgres.CreateDatabaseAsync());
+
+        // Tests run the tasks themselves, so the background service must not take their jobs; a test that wants it turns it on.
+        factory.WithSetting("Runner:RunJobs", "false");
         for (var index = 0; index < taskTypes.Length; index++)
         {
             factory.WithSetting($"Runner:TaskTypes:{index}:Type", taskTypes[index]);
