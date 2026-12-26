@@ -75,8 +75,8 @@ public class QueuedJobTests(PostgreSqlFixture postgres)
         var first = await api.WaitForJobAsync(holding, JobStatus.Failed);
         var middle = await api.WaitForJobAsync(older, JobStatus.Succeeded);
         Assert.Equal(TaskFailureCodes.TimedOut, first.Tasks[0].ErrorCode);
-        Assert.True(middle.StartedAt >= first.FinishedAt, "The second job started while the first one held the only slot.");
-        Assert.True(last.StartedAt >= middle.FinishedAt, "The third job started while the second one held the only slot.");
+        Assert.True(middle.StartedAt >= first.FinishedAt, "The second job started before the first one released the only slot.");
+        Assert.True(last.StartedAt >= middle.FinishedAt, "The third job started before the second one released the only slot.");
         Assert.Equal([$"{holding}-1-1", $"{older}-1-1", $"{newer}-1-1"], StartedTasks());
     }
 }
