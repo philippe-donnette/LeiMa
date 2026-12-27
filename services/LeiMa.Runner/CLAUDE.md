@@ -2,7 +2,7 @@
 
 Runs jobs made of ordered tasks against external provider APIs and keeps their state in PostgreSQL, so jobs survive restarts. Decisions: [ADR 0003](../../docs/adr/0003-runner-service-architecture.md) (architecture) and [ADR 0004](../../docs/adr/0004-runner-execution-model.md) (execution model). Tracking: feature #33.
 
-**State:** skeleton, persistence, job creation, reading, deleting, task types and executing one task with its placeholders (Stories #36, #41, #42, #43, #45, #46, #48 and #49). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}`, the configured task types (`ITaskProvider`), the task API contract, the HTTP task client with its retries, the placeholder resolution (`PlaceholderResolver`) and the `TaskExecutor` (run by the integration tests only) exist; the other job features (update, the job runner that claims and runs jobs, control, authorization) are in the backlog (stories #44, #47 and #50 to #54).
+**State:** skeleton, persistence, job creation, reading, deleting, task types and executing tasks with their placeholders, and running queued jobs (Stories #36, #41, #42, #43, #45, #46, #48, #49 and #50). The layers, health endpoints, local setup, job and task domain model, `IJobRepository` with its EF Core implementation, `IJobReadStore` for reads, the migrator, the integration tests, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs`, `DELETE /jobs/{id}`, the configured task types (`ITaskProvider`), the task API contract, the HTTP task client with its retries, the placeholder resolution (`PlaceholderResolver`), the `TaskExecutor` and the [job runner](#job-runner) exist; the other job features (update, lease and resume, control, authorization) are in the backlog (stories #44, #47 and #51 to #54).
 
 ## Responsibilities
 - Owns jobs and tasks: their definition, status, queue, execution and history.
@@ -82,7 +82,7 @@ Returns one job with its tasks. Soft-deleted jobs are returned too, with their `
 }
 ```
 - Tasks come in `position` order. `parameters` are as stored, so placeholders are still unresolved. `timeoutSeconds` is `null` when the task type's default applies.
-- `startedAt` is when the current run started and `finishedAt` is when it reached `Succeeded`, `Failed` or `Cancelled`; both are `null` otherwise. Nothing sets them yet: the execution and control stories (#48 to #52) do, and a restart clears them.
+- `startedAt` is when the current run started and `finishedAt` is when it reached `Succeeded`, `Failed` or `Cancelled`; both are `null` otherwise. The [job runner](#job-runner) sets them; a restart (#52, not built yet) clears them.
 - An unknown id is `404` with the code `job.not_found`. An id that is not a GUID is `400` from ASP.NET Core, without a `code`.
 
 ```mermaid
@@ -294,7 +294,7 @@ sequenceDiagram
 ```
 
 ### Task execution
-`TaskExecutor` (Application, `TaskExecution/` folder) runs **one task**: `ExecuteAsync(jobId, position, cancellationToken)`. Nothing calls it in production yet: the claim loop and the job runner that run tasks in order are stories #50 to #52, so today only the integration tests (`TaskExecutionTests`, against a fake provider) run it.
+`TaskExecutor` (Application, `TaskExecution/` folder) runs **one task**: `ExecuteAsync(jobId, position, cancellationToken)`. The [job runner](#job-runner) calls it for each task of a claimed job.
 
 - **Pending task:** it is marked `Running` and saved first, so `StartedAt` is the time the Runner began. Then the action call is made, the `executionId` is saved, and the status is polled.
 - **Running task** (the Runner stopped while it ran): `StartedAt` is kept, so the timeout still counts from the first start. A task **with** an `executionId` is only polled, the action is not called again. A task **without** one repeats the action call with the same `Idempotency-Key`, so a provider that did get the first call returns the same execution.
@@ -315,7 +315,7 @@ sequenceDiagram
 **Timeout:** the task's own `timeoutSeconds`, else the task type's default. It runs from the saved `StartedAt` and covers the action call and the polling. It is checked after each poll that says `Running` or fails transiently, so it is noticed one polling interval late at most, and a provider that finishes at the deadline still counts. It is never retried.
 The time is wall-clock time, also while the Runner is down: after a long stop the resumed task asks the provider first. A task the provider finished meanwhile counts as finished, but one that still says `Running` fails with `TimedOut` at once, even if the provider is fine. Pausing the clock during downtime would need more state and is not done.
 
-**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now (ADR 0004: a worker that lost its job writes nothing further), and a second save of our stale copy would hit the same conflict. The executor does not retry: the task stays as last saved (`Running`, with its `executionId` if one was saved) and the caller, the job runner of #50 to #52, decides, so the task is resumed when its job is claimed again. A technical save failure (the database is down) is an exception, not a returned error: EF's retry strategy tries first, and if it still throws the task is likewise left `Running` and resumed later. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker resumes it.
+**Who fails the task, and who does not.** A task that cannot run is failed and saved. An illegal move or a lost save is returned and the task is **not** failed: it is no longer in the state this worker knew, so writing more to it would work against whoever owns it now (ADR 0004: a worker that lost its job writes nothing further), and a second save of our stale copy would hit the same conflict. The executor does not retry: the task stays as last saved (`Running`, with its `executionId` if one was saved) and the caller, the [job runner](#job-runner), leaves the job `Running`; claiming it again, which resumes the task, comes with #51. A technical save failure (the database is down) is an exception, not a returned error: EF's retry strategy tries first, and if it still throws the task is likewise left `Running`. Cancelling the caller's `CancellationToken` throws `OperationCanceledException` and leaves the task `Running` (with its `executionId` once the provider gave one), so that the next worker can resume it.
 
 ```mermaid
 flowchart LR
@@ -323,6 +323,33 @@ flowchart LR
     R -->|"provider says Succeeded:<br/>output stored"| S["Succeeded"]
     R -->|"provider failure, rejected call,<br/>unknown execution, timeout,<br/>output too large"| F["Failed"]
 ```
+
+### Job runner
+Each Api instance runs queued jobs in the background (ADR 0004); nothing has to be called after `POST /jobs`.
+
+- **Claiming** (`JobQueueService` in Infrastructure, `IJobQueue`): while a slot is free, the oldest queued job (`createdAt`, then `id`; soft-deleted jobs are left out) is locked with `FOR UPDATE SKIP LOCKED`, set to `Running` and saved in one transaction, so two instances never get the same job. When the queue is empty it looks again after `QueuePollSeconds`; when all slots are busy it waits for a job to end.
+- **Running** (`JobRunner` in Application): the tasks run one at a time in position order with the `TaskExecutor` ([Task execution](#task-execution)). Each job has its own DI scope.
+- **Outcome:** the job is `Succeeded` when every task succeeded. It is `Failed` at the first failed task, and the later tasks stay `Pending`.
+- **Errors:** a claim that throws is tried again after the poll interval. A job that cannot be run to its end (an error result or an exception) is logged with its id and a code or exception type, and stays `Running`. Neither stops the other jobs.
+- **Shutdown:** nothing more is claimed and the running jobs are cancelled. They stay `Running`, and so does a task that was in progress.
+- **Not there yet:** nothing picks up a `Running` job again, also not after a restart. Lease, heartbeat and resume are #51; stop, cancel and restart are #52. Until then see the [FAQ](../../docs/FAQ.md).
+
+```mermaid
+flowchart LR
+    Q[("jobs<br/>Queued")] -->|"claim oldest,<br/>set Running"| S["JobQueueService<br/>(free slot)"]
+    S -->|"one scope per job"| R["JobRunner"]
+    R -->|"tasks in order"| X["TaskExecutor"]
+    R -->|"all succeeded"| OK["Succeeded"]
+    R -->|"first failed task"| KO["Failed"]
+```
+
+Settings, read from `Runner` and checked at startup (a wrong value stops the service):
+
+| Key | Default | Allowed | Meaning |
+|---|---|---|---|
+| `RunJobs` | `true` | `true`, `false` | whether this instance runs jobs; with `false` it only serves the endpoints |
+| `MaxConcurrentJobs` | 4 | 1 to 100 | jobs one instance runs at once |
+| `QueuePollSeconds` | 5 | 1 to 60 | wait before looking again at an empty queue |
 
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
@@ -384,9 +411,9 @@ flowchart LR
 ```
 LeiMa.Runner.slnx
 src/LeiMa.Runner.Domain          Job, JobTask, JobLimits, the placeholder parser and resolver and their rules (validated in Job.Create; Job.Delete for the soft delete), no dependencies
-src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), the task execution (TaskExecution/: TaskExecutor, TaskExecutionOptions and the ports ITaskClient and ITokenProvider), depends on Domain
-src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), Http/ (HttpTaskClient, its retry pipeline and response parsing), Tokens/ (NoTokenProvider), queue, background service; depends on Application
-src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions, RunnerExecutionOptions) and composition root; depends on Application and Infrastructure
+src/LeiMa.Runner.Application     use cases (Jobs/CreateJob, GetJob, ListJobs, DeleteJob with their commands and read models), the task types (TaskTypes/: ITaskProvider, TaskTypeDefinition, TaskTypeCatalog) and ports (Repository/IJobRepository, ReadStore/IJobReadStore, TaskTypes/ITaskProvider), the task execution (TaskExecution/: TaskExecutor, TaskExecutionOptions and the ports ITaskClient and ITokenProvider), the job execution (JobExecution/: JobRunner; Queue/: the port IJobQueue), depends on Domain
+src/LeiMa.Runner.Infrastructure  Persistence/ (DbContext, mapping, repository, read store, Migrations/), Http/ (HttpTaskClient, its retry pipeline and response parsing), Tokens/ (NoTokenProvider), Queue/ (JobQueueService, the background service, and JobQueueOptions); depends on Application
+src/LeiMa.Runner.Api             endpoints (JobEndpoints), options (RunnerLimitsOptions, TaskTypesOptions, RunnerExecutionOptions, RunnerJobOptions) and composition root; depends on Application and Infrastructure
 src/LeiMa.Runner.Migrator        console app that applies the migrations; composition root, depends on Application and Infrastructure
 tests/LeiMa.Runner.UnitTests         domain rules, no database
 tests/LeiMa.Runner.IntegrationTests  repository, migrations and the HTTP endpoints against a real PostgreSQL container (needs Docker)
@@ -398,7 +425,8 @@ tests/LeiMa.Runner.ArchitectureTests layer dependencies
 # Everything locally (PostgreSQL, the Runner and the Aspire dashboard at http://localhost:15888); needs Docker
 dotnet run --project aspire/LeiMa.AppHost
 
-# Only the Api, without PostgreSQL (health endpoints; the job endpoints need the database)
+# Only the Api, without PostgreSQL (health endpoints; the job endpoints need the database).
+# Set Runner__RunJobs=false, or a failed claim is logged at every poll
 dotnet run --project services/LeiMa.Runner/src/LeiMa.Runner.Api
 
 dotnet test services/LeiMa.Runner/LeiMa.Runner.slnx
@@ -414,7 +442,7 @@ Restoring needs `LEIMA_NUGET_OWNER` and `LEIMA_NUGET_TOKEN` (see [LeiMa.Common](
 - Every code element, public or not, needs an XML documentation comment (`GenerateDocumentationFile` plus StyleCop rule SA1600 only, in `src`); the build fails without it.
 - References point inward only. Domain and Application must not use an ORM, ASP.NET Core or a cloud SDK; the architecture tests enforce this. Persistence and cloud access go behind ports in Application (ADR 0003).
 - Keep it light: no mediator library, no generic repositories, no separate persistence model (ADR 0003). The Api binds straight to the Application command records and returns `JobDetails`, so there are no copy records in the Api.
-- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock. `RunnerApiHost.CreateAsync` configures placeholder task types for the ones the tests use (`a`, `b`, `c`, `t`, `x`, `y` and `provider.*`); `CreateWithoutTaskTypesAsync` starts the Api with none. `CreateWithProviderAsync` starts it with the task client talking to `FakeProvider`, a small provider that follows the task API contract, and `ExecuteTaskAsync` runs the `TaskExecutor` on one task while it advances the fake clock, so polling waits and retries take no real time (`TaskExecutionTests`); a task execution test that does not advance the clock never finishes.
+- Integration tests have two hosts: `RunnerPersistenceHost` (the Runner's services on a test database, no HTTP; repository and migration tests) and `RunnerApiHost` (the whole Api in memory with an `HttpClient`; endpoint tests). Both use the shared PostgreSQL fixture and a fake clock. `RunnerApiHost.CreateAsync` configures placeholder task types for the ones the tests use (`a`, `b`, `c`, `t`, `x`, `y` and `provider.*`); `CreateWithoutTaskTypesAsync` starts the Api with none. `CreateWithProviderAsync` starts it with the task client talking to `FakeProvider`, a small provider that follows the task API contract, and `ExecuteTaskAsync` runs the `TaskExecutor` on one task while it advances the fake clock, so polling waits and retries take no real time (`TaskExecutionTests`); a task execution test that does not advance the clock never finishes. `RunnerApiHost` leaves the background service off (`Runner:RunJobs` is `false`), so it does not take the jobs a test runs itself; `QueuedJobTests` turns it on and waits with `WaitForJobAsync`, which advances the clock.
 - Never log or echo request data (names, descriptions, parameters); log ids, counts and error codes (see `CreateJob`).
 - A task start must be idempotent: the key sent to providers is `<taskId>:<run>` (ADR 0004; the [task API contract](#task-api-contract-for-providers) has the headers).
 - Stop never interrupts a running task; cancel only applies to jobs that are not running (ADR 0004).
