@@ -239,3 +239,22 @@ The message never quotes the path or the output, because both can hold sensitive
 **Cause:** a compile error in a test file (for example a missing `using`) makes `dotnet test` stop at the build, but a filter on the output such as `grep Passed` can still show the results of the last successful run.
 
 **Fix:** read the build output before the test result, or search for `error` as well as `Passed`. A failing build never counts as a pass.
+
+### A job stays `Running` and nothing happens
+**Cause:** no instance is working on it any more, and until #51 nothing picks up a `Running` job again, also not after a restart. It was left like this because the instance stopped while running it, or the run ended early: the log has `Job <id> was interrupted by the shutdown`, `Job <id> stopped with <exception type>` or `Job <id> was not run to its end: <code>` (nothing at all if the process was killed).
+
+**Find them:** `GET /jobs?status=Running`, and check `updatedAt` and the log. A long task also keeps a job `Running`, so an old `updatedAt` alone does not prove it is abandoned.
+
+**Fix:** queue the job again by hand. Do this **only when no instance is still running it**, or it runs twice at the same time. There is no Api call for it yet, so use SQL on the `runner` database (locally: `docker exec -it leima-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d runner'`):
+```sql
+UPDATE jobs SET "Status" = 'Queued', "UpdatedAt" = now()
+WHERE "Id" = '<job id>' AND "Status" = 'Running';
+```
+Leave the tasks as they are. The job is claimed again, succeeded tasks are not run again, and a `Running` task resumes: with an `executionId` it is only polled, without one the action call is repeated with the same `Idempotency-Key`. Its timeout still counts from the first start, so after a long stop a task the provider still reports as running fails with `TimedOut`.
+
+### A new job stays `Queued`
+**Cause and fix**, by what the log of the Api says:
+- `Running jobs is turned off`: `Runner:RunJobs` is `false` on this instance.
+- `Running queued jobs, at most <n> at once`, and `n` jobs are already `Running`: the job waits for a free slot (`Runner:MaxConcurrentJobs`). Jobs left `Running` by a stopped instance do **not** take a slot.
+- `Claiming a job failed with <exception type>`, repeated: the database cannot be reached, or its migrations were not applied. See [Runner database and migrations](#runner-database-and-migrations).
+- Otherwise the queue is taken oldest first, so older jobs go before it; an idle instance can also take up to `Runner:QueuePollSeconds` to notice it.
