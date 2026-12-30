@@ -17,6 +17,7 @@ Significant, hard-to-reverse decisions are recorded here using the [MADR](https:
 | [0004](0004-runner-execution-model.md) | Run jobs from a PostgreSQL queue with leases, sequential tasks and placeholder parameters | accepted | 2026-11-17 |
 | [0005](0005-runner-migrator-project.md) | Apply Runner database migrations with a separate migrator project | accepted (lock claim corrected by 0006) | 2026-11-19 |
 | [0006](0006-runner-migration-lock.md) | Serialise Runner migrations with a PostgreSQL advisory lock | accepted | 2026-12-01 |
+| [0007](0007-runner-job-lease-and-attempts.md) | Keep the job lease in its own table and stop jobs after too many attempts | accepted | 2026-12-30 |
 
 ## Planned
 Message broker, auth and permissions model, service communication and contracts, task orchestration, observability stack, monorepo build/CI strategy.
