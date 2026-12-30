@@ -1,6 +1,6 @@
 # 0007. Keep the job lease in its own table and stop jobs after too many attempts
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Deciders: project maintainers
 - Related: issues #51, #202; amends [0004](0004-runner-execution-model.md)
