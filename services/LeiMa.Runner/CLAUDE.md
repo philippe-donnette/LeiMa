@@ -392,7 +392,7 @@ flowchart LR
 - Access goes through `IJobRepository` (Application, `Repository/` folder): `Add`, `GetAsync` (the job with its tasks ordered by `Position`, ordered explicitly in the query), `Remove` (the job and its tasks, by the cascade) and `SaveChangesAsync`, which returns the conflict error `job.concurrency_conflict` (HTTP 409) when someone else changed the job after it was loaded. The change tracker is the unit of work: one scope, one `SaveChangesAsync`.
 - Reads go through `IJobReadStore` (Application, `ReadStore/` folder), not through the repository: it returns read models (`JobDetails`, `JobSummary`, `PagedResult<T>`) built from explicit column selections without change tracking, so no entity and no ORM type crosses the boundary (ADR 0003). The Infrastructure implementation is `JobReadStore`.
 - Schema changes: add an EF Core migration in `Infrastructure/Persistence/Migrations` and keep the model and migrations in step (a test fails otherwise). Migrations run in `LeiMa.Runner.Migrator` (ADR 0005), never in the Api. The AppHost starts the migrator first and the Api waits for it to finish. Concurrent migrators are serialised by a PostgreSQL advisory lock held for the whole run (ADR 0006), so the migrator needs a direct connection to PostgreSQL (port 5432 on Azure Database for PostgreSQL Flexible Server), not a connection pooler in transaction mode such as the built-in PgBouncer on port 6432.
-- Planned: lease columns for the queue (ADR 0004).
+- `job_leases` (job, `Owner`, `ExpiresAt`), one row per job at most, deleted with its job; it is apart from `jobs` so that renewing a lease leaves the job's `xmin` alone ([ADR 0007](../../docs/adr/0007-runner-job-lease-and-attempts.md)). Nothing writes it yet (#51).
 
 ## Dependencies
 ```mermaid

@@ -144,11 +144,36 @@ namespace LeiMa.Runner.Infrastructure.Persistence.Migrations
                     b.ToTable("job_tasks", (string)null);
                 });
 
+            modelBuilder.Entity("LeiMa.Runner.Infrastructure.Persistence.JobLease", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Owner")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("JobId");
+
+                    b.ToTable("job_leases", (string)null);
+                });
+
             modelBuilder.Entity("LeiMa.Runner.Domain.JobTask", b =>
                 {
                     b.HasOne("LeiMa.Runner.Domain.Job", null)
                         .WithMany("Tasks")
                         .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LeiMa.Runner.Infrastructure.Persistence.JobLease", b =>
+                {
+                    b.HasOne("LeiMa.Runner.Domain.Job", null)
+                        .WithOne()
+                        .HasForeignKey("LeiMa.Runner.Infrastructure.Persistence.JobLease", "JobId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
