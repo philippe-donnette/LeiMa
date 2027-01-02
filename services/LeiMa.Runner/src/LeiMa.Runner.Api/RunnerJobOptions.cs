@@ -20,7 +20,11 @@ public sealed class RunnerJobOptions
     [Range(1, 60)]
     public int QueuePollSeconds { get; set; } = 5;
 
+    /// <summary>Gets or sets how long a claim on a job holds without being renewed, in seconds (ADR 0007).</summary>
+    [Range(5, 3600)]
+    public int LeaseSeconds { get; set; } = 60;
+
     /// <summary>Turns the configured values into the options of the queue.</summary>
     /// <returns>The options.</returns>
-    public JobQueueOptions ToQueueOptions() => new(RunJobs, MaxConcurrentJobs, TimeSpan.FromSeconds(QueuePollSeconds));
+    public JobQueueOptions ToQueueOptions() => new(RunJobs, MaxConcurrentJobs, TimeSpan.FromSeconds(QueuePollSeconds), TimeSpan.FromSeconds(LeaseSeconds));
 }

@@ -32,7 +32,7 @@ public class JobQueueServiceTests
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.AddProvider(new FakeLoggerProvider(_logs)));
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(new JobQueueOptions(runJobs, maxConcurrentJobs, TimeSpan.FromMilliseconds(10)));
+        services.AddSingleton(new JobQueueOptions(runJobs, maxConcurrentJobs, TimeSpan.FromMilliseconds(10), TimeSpan.FromMinutes(1)));
         services.AddSingleton<IJobQueue>(_queue);
         services.AddScoped(provider =>
         {
@@ -144,7 +144,7 @@ public class JobQueueServiceTests
 
         public int FailuresLeft { get; set; }
 
-        public Task<Guid?> ClaimNextAsync(CancellationToken cancellationToken)
+        public Task<Guid?> ClaimNextAsync(TimeSpan leaseDuration, CancellationToken cancellationToken)
         {
             if (FailuresLeft > 0)
             {

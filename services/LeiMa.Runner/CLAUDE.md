@@ -327,7 +327,7 @@ flowchart LR
 ### Job runner
 Each Api instance runs queued jobs in the background (ADR 0004); nothing has to be called after `POST /jobs`.
 
-- **Claiming** (`JobQueueService` in Infrastructure, `IJobQueue`): while a slot is free, the oldest queued job (`createdAt`, then `id`; soft-deleted jobs are left out) is locked with `FOR UPDATE SKIP LOCKED`, set to `Running` and saved in one transaction, so two instances never get the same job. When the queue is empty it looks again after `QueuePollSeconds`; when all slots are busy it waits for a job to end.
+- **Claiming** (`JobQueueService` in Infrastructure, `IJobQueue`): while a slot is free, the oldest queued job (`createdAt`, then `id`; soft-deleted jobs are left out) is locked with `FOR UPDATE SKIP LOCKED`, set to `Running`, leased to the instance and saved in one transaction, so two instances never get the same job. When the queue is empty it looks again after `QueuePollSeconds`; when all slots are busy it waits for a job to end.
 - **Running** (`JobRunner` in Application): the tasks run one at a time in position order with the `TaskExecutor` ([Task execution](#task-execution)). Each job has its own DI scope.
 - **Outcome:** the job is `Succeeded` when every task succeeded. It is `Failed` at the first failed task, and the later tasks stay `Pending`.
 - **Errors:** a claim that throws is tried again after the poll interval. A job that cannot be run to its end (an error result or an exception) is logged with its id and a code or exception type, and stays `Running`. Neither stops the other jobs.
@@ -350,6 +350,7 @@ Settings, read from `Runner` and checked at startup (a wrong value stops the ser
 | `RunJobs` | `true` | `true`, `false` | whether this instance runs jobs; with `false` it only serves the endpoints |
 | `MaxConcurrentJobs` | 4 | 1 to 100 | jobs one instance runs at once |
 | `QueuePollSeconds` | 5 | 1 to 60 | wait before looking again at an empty queue |
+| `LeaseSeconds` | 60 | 5 to 3600 | how long a claim on a job holds without being renewed (ADR 0007); not renewed yet (#51) |
 
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
@@ -392,7 +393,7 @@ flowchart LR
 - Access goes through `IJobRepository` (Application, `Repository/` folder): `Add`, `GetAsync` (the job with its tasks ordered by `Position`, ordered explicitly in the query), `Remove` (the job and its tasks, by the cascade) and `SaveChangesAsync`, which returns the conflict error `job.concurrency_conflict` (HTTP 409) when someone else changed the job after it was loaded. The change tracker is the unit of work: one scope, one `SaveChangesAsync`.
 - Reads go through `IJobReadStore` (Application, `ReadStore/` folder), not through the repository: it returns read models (`JobDetails`, `JobSummary`, `PagedResult<T>`) built from explicit column selections without change tracking, so no entity and no ORM type crosses the boundary (ADR 0003). The Infrastructure implementation is `JobReadStore`.
 - Schema changes: add an EF Core migration in `Infrastructure/Persistence/Migrations` and keep the model and migrations in step (a test fails otherwise). Migrations run in `LeiMa.Runner.Migrator` (ADR 0005), never in the Api. The AppHost starts the migrator first and the Api waits for it to finish. Concurrent migrators are serialised by a PostgreSQL advisory lock held for the whole run (ADR 0006), so the migrator needs a direct connection to PostgreSQL (port 5432 on Azure Database for PostgreSQL Flexible Server), not a connection pooler in transaction mode such as the built-in PgBouncer on port 6432.
-- Planned: lease columns for the queue (ADR 0004).
+- `job_leases` (job, `Owner`, `ExpiresAt`), one row per job at most, deleted with its job; it is apart from `jobs` so that renewing a lease leaves the job's `xmin` alone ([ADR 0007](../../docs/adr/0007-runner-job-lease-and-attempts.md)). A claim writes it; renewing it and claiming expired ones follow (#51).
 
 ## Dependencies
 ```mermaid

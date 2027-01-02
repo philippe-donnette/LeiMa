@@ -51,6 +51,7 @@ public static class DependencyInjection
         services.AddScoped<IJobRepository, JobRepository>();
         services.AddScoped<IJobReadStore, JobReadStore>();
         services.AddScoped<IJobQueue, JobQueue>();
+        services.AddSingleton<WorkerIdentity>();
 
         return services;
     }

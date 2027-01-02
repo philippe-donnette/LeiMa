@@ -85,7 +85,7 @@ internal sealed partial class JobQueueService : BackgroundService
         try
         {
             await using var scope = _scopes.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IJobQueue>().ClaimNextAsync(cancellationToken);
+            return await scope.ServiceProvider.GetRequiredService<IJobQueue>().ClaimNextAsync(_options.LeaseDuration, cancellationToken);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {

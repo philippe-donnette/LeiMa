@@ -17,6 +17,9 @@ public sealed class RunnerDbContext : DbContext
     /// <summary>Gets the jobs. Tasks are reached through their job, so they have no set of their own.</summary>
     public DbSet<Job> Jobs => Set<Job>();
 
+    /// <summary>Gets the leases of the claimed jobs.</summary>
+    internal DbSet<JobLease> JobLeases => Set<JobLease>();
+
     /// <summary>Applies the LeiMa conventions: every date and time is stored as UTC <c>timestamptz</c>.</summary>
     /// <param name="configurationBuilder">The builder for the conventions of the model.</param>
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>

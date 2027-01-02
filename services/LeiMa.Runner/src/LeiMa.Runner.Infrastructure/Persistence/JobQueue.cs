@@ -17,25 +17,30 @@ internal sealed partial class JobQueue : IJobQueue
     /// <summary>The source of the time the job starts.</summary>
     private readonly TimeProvider _clock;
 
+    /// <summary>The owner written into the leases.</summary>
+    private readonly WorkerIdentity _worker;
+
     /// <summary>Where the queue writes its log entries.</summary>
     private readonly ILogger<JobQueue> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="JobQueue"/> class.</summary>
     /// <param name="db">The database context of the current scope.</param>
     /// <param name="clock">The source of the time the job starts.</param>
+    /// <param name="worker">The owner written into the leases.</param>
     /// <param name="logger">Where the queue writes its log entries.</param>
-    public JobQueue(RunnerDbContext db, TimeProvider clock, ILogger<JobQueue> logger)
+    public JobQueue(RunnerDbContext db, TimeProvider clock, WorkerIdentity worker, ILogger<JobQueue> logger)
     {
         _db = db;
         _clock = clock;
+        _worker = worker;
         _logger = logger;
     }
 
     /// <inheritdoc />
-    public async Task<Guid?> ClaimNextAsync(CancellationToken cancellationToken)
+    public async Task<Guid?> ClaimNextAsync(TimeSpan leaseDuration, CancellationToken cancellationToken)
     {
         // The retry strategy only allows a transaction that it can run again as a whole.
-        var claimed = await _db.Database.CreateExecutionStrategy().ExecuteAsync(ClaimAsync, cancellationToken);
+        var claimed = await _db.Database.CreateExecutionStrategy().ExecuteAsync(token => ClaimAsync(leaseDuration, token), cancellationToken);
         if (claimed is { } id)
         {
             LogClaimed(id);
@@ -45,9 +50,10 @@ internal sealed partial class JobQueue : IJobQueue
     }
 
     /// <summary>One attempt of a claim, in its own transaction.</summary>
+    /// <param name="leaseDuration">How long the lease holds.</param>
     /// <param name="cancellationToken">Cancels the attempt.</param>
     /// <returns>The id of the claimed job, or <c>null</c> if no job is waiting.</returns>
-    private async Task<Guid?> ClaimAsync(CancellationToken cancellationToken)
+    private async Task<Guid?> ClaimAsync(TimeSpan leaseDuration, CancellationToken cancellationToken)
     {
         // A failed attempt must not leave its job behind for this one.
         _db.ChangeTracker.Clear();
@@ -68,15 +74,35 @@ internal sealed partial class JobQueue : IJobQueue
             return null;
         }
 
-        var started = job.Start(_clock.GetUtcNow());
+        var now = _clock.GetUtcNow();
+        var started = job.Start(now);
         if (started.IsFailure)
         {
             throw new InvalidOperationException($"A queued job could not be started: {started.Error.Code}.");
         }
 
+        await LeaseAsync(job.Id, now + leaseDuration, cancellationToken);
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return job.Id;
+    }
+
+    /// <summary>Gives this instance the lease on a job, reusing the row of an earlier claim if there is one. The claim saves it.</summary>
+    /// <param name="jobId">The id of the locked job.</param>
+    /// <param name="expiresAt">When the lease stops holding.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>A task that completes when the lease is tracked.</returns>
+    private async Task LeaseAsync(Guid jobId, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    {
+        var lease = await _db.JobLeases.FindAsync([jobId], cancellationToken);
+        if (lease is null)
+        {
+            _db.JobLeases.Add(new JobLease { JobId = jobId, Owner = _worker.Id, ExpiresAt = expiresAt });
+            return;
+        }
+
+        lease.Owner = _worker.Id;
+        lease.ExpiresAt = expiresAt;
     }
 
     /// <summary>Logs that a job was taken from the queue.</summary>

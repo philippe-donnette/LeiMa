@@ -66,7 +66,7 @@ public class MigrationTests(PostgreSqlFixture postgres)
         await host.MigrateAsync();
 
         var tables = await host.QueryAsync("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1");
-        Assert.Equal(["__EFMigrationsHistory", "job_tasks", "jobs"], tables);
+        Assert.Equal(["__EFMigrationsHistory", "job_leases", "job_tasks", "jobs"], tables);
         await AssertEveryMigrationRecordedOnceAsync(host);
     }
 
