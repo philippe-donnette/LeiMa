@@ -23,7 +23,7 @@ public class RunnerJobOptionsTests(PostgreSqlFixture postgres)
         var options = new RunnerJobOptions();
 
         Assert.Empty(Check(options));
-        Assert.Equal(new JobQueueOptions(true, 4, TimeSpan.FromSeconds(5)), options.ToQueueOptions());
+        Assert.Equal(new JobQueueOptions(true, 4, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60)), options.ToQueueOptions());
     }
 
     [Fact]
@@ -34,16 +34,16 @@ public class RunnerJobOptionsTests(PostgreSqlFixture postgres)
 
         Assert.Equal(new RunnerJobOptions().ToQueueOptions(), section.Get<RunnerJobOptions>()!.ToQueueOptions());
         Assert.All(
-            [nameof(RunnerJobOptions.RunJobs), nameof(RunnerJobOptions.MaxConcurrentJobs), nameof(RunnerJobOptions.QueuePollSeconds)],
+            [nameof(RunnerJobOptions.RunJobs), nameof(RunnerJobOptions.MaxConcurrentJobs), nameof(RunnerJobOptions.QueuePollSeconds), nameof(RunnerJobOptions.LeaseSeconds)],
             key => Assert.NotNull(section[key]));
     }
 
     [Theory]
-    [InlineData(1, 1)]
-    [InlineData(100, 60)]
-    public void Values_AtTheLimits_AreValid(int concurrent, int pollSeconds)
+    [InlineData(1, 1, 5)]
+    [InlineData(100, 60, 3600)]
+    public void Values_AtTheLimits_AreValid(int concurrent, int pollSeconds, int leaseSeconds)
     {
-        var options = new RunnerJobOptions { MaxConcurrentJobs = concurrent, QueuePollSeconds = pollSeconds };
+        var options = new RunnerJobOptions { MaxConcurrentJobs = concurrent, QueuePollSeconds = pollSeconds, LeaseSeconds = leaseSeconds };
 
         Assert.Empty(Check(options));
     }
@@ -53,6 +53,8 @@ public class RunnerJobOptionsTests(PostgreSqlFixture postgres)
     [InlineData(nameof(RunnerJobOptions.MaxConcurrentJobs), 101)]
     [InlineData(nameof(RunnerJobOptions.QueuePollSeconds), 0)]
     [InlineData(nameof(RunnerJobOptions.QueuePollSeconds), 61)]
+    [InlineData(nameof(RunnerJobOptions.LeaseSeconds), 4)]
+    [InlineData(nameof(RunnerJobOptions.LeaseSeconds), 3601)]
     public void Values_OutOfRange_AreRefusedByName(string property, int value)
     {
         var options = new RunnerJobOptions();
@@ -70,15 +72,16 @@ public class RunnerJobOptionsTests(PostgreSqlFixture postgres)
             postgres,
             ("Runner:RunJobs", "false"),
             ("Runner:MaxConcurrentJobs", "7"),
-            ("Runner:QueuePollSeconds", "2"));
+            ("Runner:QueuePollSeconds", "2"),
+            ("Runner:LeaseSeconds", "30"));
 
-        Assert.Equal(new JobQueueOptions(false, 7, TimeSpan.FromSeconds(2)), api.GetRequiredService<JobQueueOptions>());
+        Assert.Equal(new JobQueueOptions(false, 7, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30)), api.GetRequiredService<JobQueueOptions>());
     }
 
     [RequiresDockerFact]
     public async Task Startup_ValueThatIsWrong_StopsTheServiceNamingTheValue()
     {
-        (string Key, string Value)[] wrong = [("MaxConcurrentJobs", "0"), ("QueuePollSeconds", "61"), ("RunJobs", "yes")];
+        (string Key, string Value)[] wrong = [("MaxConcurrentJobs", "0"), ("QueuePollSeconds", "61"), ("LeaseSeconds", "4"), ("RunJobs", "yes")];
 
         foreach (var (key, value) in wrong)
         {

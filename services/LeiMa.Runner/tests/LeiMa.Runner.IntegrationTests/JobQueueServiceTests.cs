@@ -32,7 +32,7 @@ public class JobQueueServiceTests
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.AddProvider(new FakeLoggerProvider(_logs)));
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(new JobQueueOptions(runJobs, maxConcurrentJobs, TimeSpan.FromMilliseconds(10)));
+        services.AddSingleton(new JobQueueOptions(runJobs, maxConcurrentJobs, TimeSpan.FromMilliseconds(10), TimeSpan.FromMinutes(1)));
         services.AddSingleton<IJobQueue>(_queue);
         services.AddScoped(provider =>
         {

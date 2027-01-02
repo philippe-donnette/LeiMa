@@ -350,6 +350,7 @@ Settings, read from `Runner` and checked at startup (a wrong value stops the ser
 | `RunJobs` | `true` | `true`, `false` | whether this instance runs jobs; with `false` it only serves the endpoints |
 | `MaxConcurrentJobs` | 4 | 1 to 100 | jobs one instance runs at once |
 | `QueuePollSeconds` | 5 | 1 to 60 | wait before looking again at an empty queue |
+| `LeaseSeconds` | 60 | 5 to 3600 | how long a claim on a job holds without being renewed (ADR 0007); not used yet (#51) |
 
 ### Limits (configuration)
 Read from `Runner:Limits` (`appsettings.json` in the Api, any configuration source can override). Out-of-range values stop the service at startup.
