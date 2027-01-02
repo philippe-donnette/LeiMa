@@ -144,7 +144,7 @@ public class JobQueueServiceTests
 
         public int FailuresLeft { get; set; }
 
-        public Task<Guid?> ClaimNextAsync(CancellationToken cancellationToken)
+        public Task<Guid?> ClaimNextAsync(TimeSpan leaseDuration, CancellationToken cancellationToken)
         {
             if (FailuresLeft > 0)
             {
